@@ -24,6 +24,9 @@ const HAIR = 0x3a1d18;
 const HAIR_LIGHT = 0x603021;
 const SWEATER = 0xfff4ee;
 const DENIM = 0x9aabba;
+// The repaired albedo is a calibrated frontal projection. This is the widest
+// full-body shoulder turn that keeps its unprojected rear geometry hidden.
+const TEXTURE_SAFE_TURN_ANGLE = Math.PI / 24;
 
 export function AvatarStage({ avatarUrl, scale, hovered, reaction, walkState, onAvatarError }: AvatarStageProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -422,6 +425,16 @@ async function loadVrm(url: string, renderer: THREE.WebGLRenderer): Promise<Anim
   const positioned = new THREE.Box3().setFromObject(vrm.scene);
   vrm.scene.position.y = -2.35 - positioned.min.y;
   const baseY = vrm.scene.position.y;
+  // The calibrated renderer view faces the avatar's +Z front. A separate
+  // pivot preserves that approved front orientation while allowing the entire
+  // body (not just the head) to turn toward desktop movement.
+  const turnRoot = new THREE.Group();
+  turnRoot.name = 'YLW full-body locomotion pivot';
+  turnRoot.add(vrm.scene);
+  const frontFacing = new THREE.Quaternion();
+  const targetFacing = new THREE.Quaternion();
+  const upAxis = new THREE.Vector3(0, 1, 0);
+  let acknowledgedTurn = -1;
   const staticValidation = new URLSearchParams(window.location.search).get('staticAvatar') === '1';
   let reactionUntil = 0;
   const baseScale = vrm.scene.scale.clone();
@@ -431,22 +444,41 @@ async function loadVrm(url: string, renderer: THREE.WebGLRenderer): Promise<Anim
   const blink = createBlinkController();
   vrm.expressionManager?.setValue('blink', 0);
   return {
-    root: vrm.scene,
+    root: turnRoot,
     react: () => { reactionUntil = performance.now() + 560; },
     update: (elapsed, delta) => {
       // `?staticAvatar=1` is a development-only visual acceptance mode. It
       // leaves skinning, expressions, spring bones, and hover motion untouched
       // so the exported rest pose can be verified before animation is enabled.
       if (staticValidation) return;
-      const walking = vrm.scene.userData.ylwWalkState as WalkState | undefined;
-      const isWalking = walking === 'WALKING_LEFT' || walking === 'WALKING_RIGHT';
-      const walkDirection = walking === 'WALKING_LEFT' ? -1 : 1;
+      const walkState = turnRoot.userData.ylwWalkState as WalkState | undefined;
+      const isWalking = walkState?.phase === 'WALKING';
+      const direction = walkState?.direction;
+      const walkDirection = direction === 'LEFT' ? -1 : 1;
+      // The avatar's calibrated front is its current zero-yaw pose. Use a
+      // quaternion rather than Euler assignment so a reversal takes the
+      // shortest smooth route and never snaps or mirrors the character.
+      const targetYaw = direction === 'LEFT' ? -TEXTURE_SAFE_TURN_ANGLE : direction === 'RIGHT' ? TEXTURE_SAFE_TURN_ANGLE : 0;
+      targetFacing.copy(frontFacing).multiply(new THREE.Quaternion().setFromAxisAngle(upAxis, targetYaw));
+      // With the texture-safe shoulder angle this reaches the completion
+      // tolerance in roughly 350 ms, and the main process proceeds only when
+      // that geometric condition is met.
+      turnRoot.quaternion.slerp(targetFacing, 1 - Math.exp(-delta * 7));
+      if (
+        walkState?.phase === 'TURNING'
+        && direction
+        && acknowledgedTurn !== walkState.sequence
+        && turnRoot.quaternion.angleTo(targetFacing) < 0.012
+      ) {
+        acknowledgedTurn = walkState.sequence;
+        window.ylw.avatar.turnComplete(walkState.sequence);
+      }
       const phase = elapsed * 7.2;
       // Blink is independent of locomotion. Idle eyes are always fully open
       // (weight 0); the controller briefly moves 0 -> 1 -> 0 at randomized intervals.
       vrm.expressionManager?.setValue('blink', blink.update(delta));
       applyHumanoidPose(bones, restRotations, isWalking, walkDirection, phase, delta);
-      const hoverLift = vrm.scene.userData.ylwHovered ? 0.09 : 0;
+      const hoverLift = turnRoot.userData.ylwHovered ? 0.09 : 0;
       const walkBounce = isWalking ? Math.abs(Math.sin(phase)) * 0.025 : 0;
       vrm.scene.position.y += (baseY + hoverLift + walkBounce - vrm.scene.position.y) * Math.min(1, delta * 9);
       const remaining = reactionUntil - performance.now();

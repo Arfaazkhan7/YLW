@@ -10,3 +10,11 @@ Validated on 17 December 2026 against the bundled `assets/avatar/YLW.vrm`.
 - The full VRM secondary constraint/spring-bone update is intentionally not run. It is the unstable subsystem for this export; YLW uses only its mapped humanoid bones and expression manager for safe locomotion and blinking.
 
 No Phase 2 work was started.
+
+## Directional turning validation
+
+- Desktop walking now uses sequenced direction-aware states: `IDLE`, `TURNING`, and `WALKING`, with `LEFT` or `RIGHT` carried through the renderer IPC payload.
+- The native window does not receive a movement interval until the renderer reports that its full-body quaternion turn reached the target orientation. The measured development trace was `TURNING LEFT` → capture at 180 ms → `WALKING LEFT`.
+- A controlled left walk completed, returned to `IDLE`, then performed `TURNING RIGHT` and `WALKING RIGHT`; this exercises direction reversal through the front-facing idle pose.
+- Dragging, hiding, and disabling walking all cancel the pending destination/timers, emit `IDLE`, and therefore smoothly return the root pivot to its calibrated front-facing quaternion.
+- The avatar uses a texture-safe full-body shoulder lead of 7.5 degrees. A larger side-facing turn revealed duplicate projected rear geometry, so the approved range was kept free of black patches and overlaps. The stationary pre-movement Electron frame is `docs/diagnostics/electron-turn-before-move.png`.

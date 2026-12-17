@@ -13,7 +13,7 @@ class CompanionWindow {
     autoDestination;
     autoPaused = false;
     movingAutomatically = false;
-    walkState = 'IDLE';
+    walkState = { phase: 'IDLE', direction: null, sequence: 0 };
     constructor(settings, onWalkState) {
         this.settings = settings;
         this.onWalkState = onWalkState;
@@ -55,6 +55,22 @@ class CompanionWindow {
     }
     get() {
         return this.window;
+    }
+    getWalkState() {
+        return { ...this.walkState };
+    }
+    confirmTurn(sequence) {
+        if (this.walkState.phase !== 'TURNING'
+            || this.walkState.sequence !== sequence
+            || !this.walkState.direction
+            || this.autoDestination === undefined
+            || this.autoPaused
+            || !this.window?.isVisible())
+            return;
+        // Movement only begins after the renderer has reported that the full-body
+        // root turn has reached its destination-facing quaternion.
+        this.emitWalkState('WALKING', this.walkState.direction, true);
+        this.autoTimer = setInterval(() => this.advanceAutonomousWalk(), 16);
     }
     show() {
         this.window?.showInactive();
@@ -131,17 +147,17 @@ class CompanionWindow {
         const maxX = area.x + area.width - current.width - 12;
         if (maxX <= minX)
             return;
-        let destination = minX + Math.round(Math.random() * (maxX - minX));
+        const forcedDirection = process.env.YLW_WALK_TEST_DIRECTION;
+        let destination = forcedDirection === 'LEFT' ? minX
+            : forcedDirection === 'RIGHT' ? maxX
+                : minX + Math.round(Math.random() * (maxX - minX));
         if (Math.abs(destination - current.x) < 140)
             destination = destination < (minX + maxX) / 2 ? maxX : minX;
         this.autoDestination = destination;
-        const directionState = destination < current.x ? 'WALKING_LEFT' : 'WALKING_RIGHT';
-        this.emitWalkState('TURNING');
-        setTimeout(() => {
-            if (this.autoDestination === destination && !this.autoPaused)
-                this.emitWalkState(directionState);
-        }, 320);
-        this.autoTimer = setInterval(() => this.advanceAutonomousWalk(), 16);
+        const direction = destination < current.x ? 'LEFT' : 'RIGHT';
+        // Intentionally do not move the BrowserWindow here. The renderer sends an
+        // IPC acknowledgment from its quaternion turn completion instead.
+        this.emitWalkState('TURNING', direction);
     }
     advanceAutonomousWalk() {
         if (!this.window || this.autoDestination === undefined || this.autoPaused || !this.window.isVisible()) {
@@ -168,7 +184,7 @@ class CompanionWindow {
             clearInterval(this.autoTimer);
         this.autoTimer = undefined;
         this.autoDestination = undefined;
-        this.emitWalkState('IDLE');
+        this.emitWalkState('IDLE', null);
         this.persistBounds();
         this.scheduleNextWalk();
     }
@@ -180,12 +196,16 @@ class CompanionWindow {
         this.autoTimer = undefined;
         this.autoStartTimer = undefined;
         this.autoDestination = undefined;
-        if (this.walkState !== 'IDLE')
-            this.emitWalkState('IDLE');
+        if (this.walkState.phase !== 'IDLE')
+            this.emitWalkState('IDLE', null);
     }
-    emitWalkState(state) {
-        this.walkState = state;
-        this.onWalkState(state);
+    emitWalkState(phase, direction, keepSequence = false) {
+        this.walkState = {
+            phase,
+            direction,
+            sequence: keepSequence ? this.walkState.sequence : this.walkState.sequence + 1,
+        };
+        this.onWalkState(this.getWalkState());
     }
     clampBounds(bounds) {
         const centre = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };

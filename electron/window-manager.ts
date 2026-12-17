@@ -3,7 +3,13 @@ import type { AppSettings, SettingsStore } from './settings';
 
 const WINDOW_WIDTH = 360;
 const WINDOW_HEIGHT = 485;
-export type AutonomousWalkState = 'IDLE' | 'WALKING_LEFT' | 'WALKING_RIGHT' | 'TURNING';
+export type WalkDirection = 'LEFT' | 'RIGHT';
+export type WalkPhase = 'IDLE' | 'TURNING' | 'WALKING';
+export interface AutonomousWalkState {
+  phase: WalkPhase;
+  direction: WalkDirection | null;
+  sequence: number;
+}
 
 export class CompanionWindow {
   private window: BrowserWindow | null = null;
@@ -12,7 +18,7 @@ export class CompanionWindow {
   private autoDestination: number | undefined;
   private autoPaused = false;
   private movingAutomatically = false;
-  private walkState: AutonomousWalkState = 'IDLE';
+  private walkState: AutonomousWalkState = { phase: 'IDLE', direction: null, sequence: 0 };
 
   constructor(
     private readonly settings: SettingsStore,
@@ -58,6 +64,25 @@ export class CompanionWindow {
 
   get(): BrowserWindow | null {
     return this.window;
+  }
+
+  getWalkState(): AutonomousWalkState {
+    return { ...this.walkState };
+  }
+
+  confirmTurn(sequence: number): void {
+    if (
+      this.walkState.phase !== 'TURNING'
+      || this.walkState.sequence !== sequence
+      || !this.walkState.direction
+      || this.autoDestination === undefined
+      || this.autoPaused
+      || !this.window?.isVisible()
+    ) return;
+    // Movement only begins after the renderer has reported that the full-body
+    // root turn has reached its destination-facing quaternion.
+    this.emitWalkState('WALKING', this.walkState.direction, true);
+    this.autoTimer = setInterval(() => this.advanceAutonomousWalk(), 16);
   }
 
   show(): void {
@@ -135,15 +160,16 @@ export class CompanionWindow {
     const minX = area.x + 12;
     const maxX = area.x + area.width - current.width - 12;
     if (maxX <= minX) return;
-    let destination = minX + Math.round(Math.random() * (maxX - minX));
+    const forcedDirection = process.env.YLW_WALK_TEST_DIRECTION;
+    let destination = forcedDirection === 'LEFT' ? minX
+      : forcedDirection === 'RIGHT' ? maxX
+        : minX + Math.round(Math.random() * (maxX - minX));
     if (Math.abs(destination - current.x) < 140) destination = destination < (minX + maxX) / 2 ? maxX : minX;
     this.autoDestination = destination;
-    const directionState: AutonomousWalkState = destination < current.x ? 'WALKING_LEFT' : 'WALKING_RIGHT';
-    this.emitWalkState('TURNING');
-    setTimeout(() => {
-      if (this.autoDestination === destination && !this.autoPaused) this.emitWalkState(directionState);
-    }, 320);
-    this.autoTimer = setInterval(() => this.advanceAutonomousWalk(), 16);
+    const direction: WalkDirection = destination < current.x ? 'LEFT' : 'RIGHT';
+    // Intentionally do not move the BrowserWindow here. The renderer sends an
+    // IPC acknowledgment from its quaternion turn completion instead.
+    this.emitWalkState('TURNING', direction);
   }
 
   private advanceAutonomousWalk(): void {
@@ -170,7 +196,7 @@ export class CompanionWindow {
     if (this.autoTimer) clearInterval(this.autoTimer);
     this.autoTimer = undefined;
     this.autoDestination = undefined;
-    this.emitWalkState('IDLE');
+    this.emitWalkState('IDLE', null);
     this.persistBounds();
     this.scheduleNextWalk();
   }
@@ -181,12 +207,16 @@ export class CompanionWindow {
     this.autoTimer = undefined;
     this.autoStartTimer = undefined;
     this.autoDestination = undefined;
-    if (this.walkState !== 'IDLE') this.emitWalkState('IDLE');
+    if (this.walkState.phase !== 'IDLE') this.emitWalkState('IDLE', null);
   }
 
-  private emitWalkState(state: AutonomousWalkState): void {
-    this.walkState = state;
-    this.onWalkState(state);
+  private emitWalkState(phase: WalkPhase, direction: WalkDirection | null, keepSequence = false): void {
+    this.walkState = {
+      phase,
+      direction,
+      sequence: keepSequence ? this.walkState.sequence : this.walkState.sequence + 1,
+    };
+    this.onWalkState(this.getWalkState());
   }
 
   private clampBounds(bounds: Rectangle): Rectangle {

@@ -11,10 +11,12 @@ const api = {
         restoreOriginal: () => electron_1.ipcRenderer.invoke('avatar:restore-original'),
         getUrl: () => electron_1.ipcRenderer.invoke('avatar:get-url'),
         ready: () => electron_1.ipcRenderer.send('avatar:ready'),
+        turnComplete: (sequence) => electron_1.ipcRenderer.send('avatar:turn-complete', sequence),
     },
     window: {
         moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),
         setDragging: (active) => electron_1.ipcRenderer.send('window:drag-state', active),
+        getWalkState: () => electron_1.ipcRenderer.invoke('window:get-walk-state'),
         showContextMenu: () => electron_1.ipcRenderer.send('window:show-context-menu'),
         hide: () => electron_1.ipcRenderer.send('window:hide'),
     },

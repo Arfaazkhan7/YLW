@@ -12,10 +12,12 @@ declare global {
         restoreOriginal: () => Promise<{ ok: boolean }>;
         getUrl: () => Promise<string | null>;
       ready: () => void;
+      turnComplete: (sequence: number) => void;
       };
       window: {
         moveBy: (x: number, y: number) => void;
         setDragging: (active: boolean) => void;
+      getWalkState: () => Promise<WalkState>;
         showContextMenu: () => void;
         hide: () => void;
       };
@@ -38,5 +40,10 @@ declare global {
     lastBounds?: { x: number; y: number; width: number; height: number };
   }
 
-  type WalkState = 'IDLE' | 'WALKING_LEFT' | 'WALKING_RIGHT' | 'TURNING';
+  type WalkDirection = 'LEFT' | 'RIGHT';
+  type WalkState = {
+    phase: 'IDLE' | 'TURNING' | 'WALKING';
+    direction: WalkDirection | null;
+    sequence: number;
+  };
 }

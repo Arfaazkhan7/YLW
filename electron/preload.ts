@@ -10,10 +10,12 @@ const api = {
     restoreOriginal: () => ipcRenderer.invoke('avatar:restore-original'),
     getUrl: () => ipcRenderer.invoke('avatar:get-url'),
     ready: () => ipcRenderer.send('avatar:ready'),
+    turnComplete: (sequence: number) => ipcRenderer.send('avatar:turn-complete', sequence),
   },
   window: {
     moveBy: (x: number, y: number) => ipcRenderer.send('window:move-by', x, y),
     setDragging: (active: boolean) => ipcRenderer.send('window:drag-state', active),
+    getWalkState: () => ipcRenderer.invoke('window:get-walk-state'),
     showContextMenu: () => ipcRenderer.send('window:show-context-menu'),
     hide: () => ipcRenderer.send('window:hide'),
   },
@@ -37,8 +39,8 @@ const api = {
     ipcRenderer.on('settings:open', callback);
     return () => ipcRenderer.removeListener('settings:open', callback);
   },
-  onWalkState: (listener: (state: string) => void) => {
-    const callback = (_event: Electron.IpcRendererEvent, state: string) => listener(state);
+  onWalkState: (listener: (state: unknown) => void) => {
+    const callback = (_event: Electron.IpcRendererEvent, state: unknown) => listener(state);
     ipcRenderer.on('companion:walk-state', callback);
     return () => ipcRenderer.removeListener('companion:walk-state', callback);
   },

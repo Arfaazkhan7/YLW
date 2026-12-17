@@ -63,7 +63,7 @@ app.whenReady().then(() => {
   });
 
   companion = new CompanionWindow(settings, (state) => {
-    if (isDevelopment) console.info(`[YLW] Autonomous walking state: ${state}`);
+    if (isDevelopment) console.info(`[YLW] Autonomous walking state: ${state.phase} ${state.direction ?? ''} #${state.sequence}`);
     companion?.get()?.webContents.send('companion:walk-state', state);
   });
   const url = isDevelopment
@@ -99,7 +99,10 @@ app.whenReady().then(() => {
 function captureDevelopmentRenderer(window: BrowserWindow, url: string): void {
   if (!isDevelopment || process.env.YLW_CAPTURE !== '1') return;
   const canvasCapture = process.env.YLW_WALK_TEST === '1';
-  const name = canvasCapture ? 'electron-walking-canvas.png' : url.includes('staticAvatar=1') ? 'electron-static.png' : 'electron-animated.png';
+  const requestedName = process.env.YLW_CAPTURE_NAME;
+  const name = requestedName && /^[a-z0-9-]+\.png$/i.test(requestedName)
+    ? requestedName
+    : canvasCapture ? 'electron-walking-canvas.png' : url.includes('staticAvatar=1') ? 'electron-static.png' : 'electron-animated.png';
   const output = join(app.getAppPath(), 'docs', 'diagnostics', name);
   // This captures only this application's compositor output. It never reads
   // the user's display, other windows, microphone, camera, or network.
@@ -137,10 +140,15 @@ function registerIpc(): void {
   });
   ipcMain.on('window:hide', () => companion.hide());
   ipcMain.on('window:show-context-menu', () => showContextMenu());
+  ipcMain.handle('window:get-walk-state', () => companion.getWalkState());
   ipcMain.handle('avatar:get-url', () => (activeAvatarPath() ? 'ylw-avatar://active' : null));
   ipcMain.on('avatar:ready', () => {
     const window = companion.get();
+    if (window) window.webContents.send('companion:walk-state', companion.getWalkState());
     if (window && developmentUrl) captureDevelopmentRenderer(window, developmentUrl);
+  });
+  ipcMain.on('avatar:turn-complete', (_event, sequence: unknown) => {
+    if (typeof sequence === 'number' && Number.isInteger(sequence)) companion.confirmTurn(sequence);
   });
   ipcMain.handle('avatar:restore-original', () => {
     updateSettings({ avatarKind: 'built-in', avatarPath: undefined });

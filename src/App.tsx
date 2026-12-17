@@ -8,7 +8,7 @@ export default function App() {
   const [message, setMessage] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [avatarRevision, setAvatarRevision] = useState(0);
-  const [walkState, setWalkState] = useState<WalkState>('IDLE');
+  const [walkState, setWalkState] = useState<WalkState>({ phase: 'IDLE', direction: null, sequence: 0 });
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const clearMessage = useRef<number | undefined>();
 
@@ -32,6 +32,7 @@ export default function App() {
     const stopGreeting = window.ylw.onGreeting(say);
     const stopOpenSettings = window.ylw.onOpenSettings(() => setSettingsOpen(true));
     const stopWalkState = window.ylw.onWalkState(setWalkState);
+    void window.ylw.window.getWalkState().then(setWalkState);
     return () => {
       stopSettings();
       stopAvatar();

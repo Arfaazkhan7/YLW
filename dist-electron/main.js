@@ -49,7 +49,7 @@ electron_1.app.whenReady().then(() => {
     });
     companion = new window_manager_1.CompanionWindow(settings, (state) => {
         if (isDevelopment)
-            console.info(`[YLW] Autonomous walking state: ${state}`);
+            console.info(`[YLW] Autonomous walking state: ${state.phase} ${state.direction ?? ''} #${state.sequence}`);
         companion?.get()?.webContents.send('companion:walk-state', state);
     });
     const url = isDevelopment
@@ -85,7 +85,10 @@ function captureDevelopmentRenderer(window, url) {
     if (!isDevelopment || process.env.YLW_CAPTURE !== '1')
         return;
     const canvasCapture = process.env.YLW_WALK_TEST === '1';
-    const name = canvasCapture ? 'electron-walking-canvas.png' : url.includes('staticAvatar=1') ? 'electron-static.png' : 'electron-animated.png';
+    const requestedName = process.env.YLW_CAPTURE_NAME;
+    const name = requestedName && /^[a-z0-9-]+\.png$/i.test(requestedName)
+        ? requestedName
+        : canvasCapture ? 'electron-walking-canvas.png' : url.includes('staticAvatar=1') ? 'electron-static.png' : 'electron-animated.png';
     const output = (0, node_path_1.join)(electron_1.app.getAppPath(), 'docs', 'diagnostics', name);
     // This captures only this application's compositor output. It never reads
     // the user's display, other windows, microphone, camera, or network.
@@ -122,11 +125,18 @@ function registerIpc() {
     });
     electron_1.ipcMain.on('window:hide', () => companion.hide());
     electron_1.ipcMain.on('window:show-context-menu', () => showContextMenu());
+    electron_1.ipcMain.handle('window:get-walk-state', () => companion.getWalkState());
     electron_1.ipcMain.handle('avatar:get-url', () => (activeAvatarPath() ? 'ylw-avatar://active' : null));
     electron_1.ipcMain.on('avatar:ready', () => {
         const window = companion.get();
+        if (window)
+            window.webContents.send('companion:walk-state', companion.getWalkState());
         if (window && developmentUrl)
             captureDevelopmentRenderer(window, developmentUrl);
+    });
+    electron_1.ipcMain.on('avatar:turn-complete', (_event, sequence) => {
+        if (typeof sequence === 'number' && Number.isInteger(sequence))
+            companion.confirmTurn(sequence);
     });
     electron_1.ipcMain.handle('avatar:restore-original', () => {
         updateSettings({ avatarKind: 'built-in', avatarPath: undefined });
