@@ -8,6 +8,7 @@ const defaults = {
     schemaVersion: 1,
     avatarKind: 'built-in',
     clickThrough: false,
+    autonomousWalking: true,
     avatarScale: 1,
     startWithWindows: false,
 };
@@ -30,6 +31,7 @@ class SettingsStore {
         };
         next.avatarScale = clamp(Number(next.avatarScale) || 1, 0.7, 1.35);
         next.clickThrough = Boolean(next.clickThrough);
+        next.autonomousWalking = Boolean(next.autonomousWalking);
         next.startWithWindows = Boolean(next.startWithWindows);
         next.avatarKind = next.avatarKind === 'vrm' && next.avatarPath ? 'vrm' : 'built-in';
         if (next.avatarKind === 'built-in')
@@ -57,6 +59,7 @@ class SettingsStore {
             avatarKind: value.avatarKind === 'vrm' && typeof value.avatarPath === 'string' ? 'vrm' : 'built-in',
             avatarPath: typeof value.avatarPath === 'string' ? value.avatarPath : undefined,
             clickThrough: Boolean(value.clickThrough),
+            autonomousWalking: value.autonomousWalking !== false,
             avatarScale: clamp(Number(value.avatarScale) || 1, 0.7, 1.35),
             startWithWindows: Boolean(value.startWithWindows),
             lastBounds: value.lastBounds && isValidBounds(value.lastBounds) ? value.lastBounds : undefined,

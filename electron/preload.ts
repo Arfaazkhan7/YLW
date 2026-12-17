@@ -9,9 +9,11 @@ const api = {
     import: () => ipcRenderer.invoke('avatar:import'),
     restoreOriginal: () => ipcRenderer.invoke('avatar:restore-original'),
     getUrl: () => ipcRenderer.invoke('avatar:get-url'),
+    ready: () => ipcRenderer.send('avatar:ready'),
   },
   window: {
     moveBy: (x: number, y: number) => ipcRenderer.send('window:move-by', x, y),
+    setDragging: (active: boolean) => ipcRenderer.send('window:drag-state', active),
     showContextMenu: () => ipcRenderer.send('window:show-context-menu'),
     hide: () => ipcRenderer.send('window:hide'),
   },
@@ -34,6 +36,11 @@ const api = {
     const callback = () => listener();
     ipcRenderer.on('settings:open', callback);
     return () => ipcRenderer.removeListener('settings:open', callback);
+  },
+  onWalkState: (listener: (state: string) => void) => {
+    const callback = (_event: Electron.IpcRendererEvent, state: string) => listener(state);
+    ipcRenderer.on('companion:walk-state', callback);
+    return () => ipcRenderer.removeListener('companion:walk-state', callback);
   },
 };
 

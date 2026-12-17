@@ -10,9 +10,11 @@ const api = {
         import: () => electron_1.ipcRenderer.invoke('avatar:import'),
         restoreOriginal: () => electron_1.ipcRenderer.invoke('avatar:restore-original'),
         getUrl: () => electron_1.ipcRenderer.invoke('avatar:get-url'),
+        ready: () => electron_1.ipcRenderer.send('avatar:ready'),
     },
     window: {
         moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),
+        setDragging: (active) => electron_1.ipcRenderer.send('window:drag-state', active),
         showContextMenu: () => electron_1.ipcRenderer.send('window:show-context-menu'),
         hide: () => electron_1.ipcRenderer.send('window:hide'),
     },
@@ -35,6 +37,11 @@ const api = {
         const callback = () => listener();
         electron_1.ipcRenderer.on('settings:open', callback);
         return () => electron_1.ipcRenderer.removeListener('settings:open', callback);
+    },
+    onWalkState: (listener) => {
+        const callback = (_event, state) => listener(state);
+        electron_1.ipcRenderer.on('companion:walk-state', callback);
+        return () => electron_1.ipcRenderer.removeListener('companion:walk-state', callback);
     },
 };
 electron_1.contextBridge.exposeInMainWorld('ylw', api);

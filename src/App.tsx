@@ -8,6 +8,7 @@ export default function App() {
   const [message, setMessage] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [avatarRevision, setAvatarRevision] = useState(0);
+  const [walkState, setWalkState] = useState<WalkState>('IDLE');
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const clearMessage = useRef<number | undefined>();
 
@@ -30,17 +31,25 @@ export default function App() {
     });
     const stopGreeting = window.ylw.onGreeting(say);
     const stopOpenSettings = window.ylw.onOpenSettings(() => setSettingsOpen(true));
+    const stopWalkState = window.ylw.onWalkState(setWalkState);
     return () => {
       stopSettings();
       stopAvatar();
       stopGreeting();
       stopOpenSettings();
+      stopWalkState();
       window.clearTimeout(clearMessage.current);
     };
   }, [refreshSettings, say]);
 
+  useEffect(() => {
+    window.ylw.window.setDragging(settingsOpen);
+    return () => window.ylw.window.setDragging(false);
+  }, [settingsOpen]);
+
   const pointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (settings?.clickThrough) return;
+    window.ylw.window.setDragging(true);
     drag.current = { x: event.screenX, y: event.screenY, moved: false };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
@@ -59,6 +68,7 @@ export default function App() {
   const pointerUp = () => {
     const active = drag.current;
     drag.current = null;
+    window.ylw.window.setDragging(false);
     if (active && !active.moved) {
       setReaction((count) => count + 1);
       say('Hi! ✦');
@@ -69,7 +79,7 @@ export default function App() {
     if (!settings) return;
     void window.ylw.settings.update({ avatarScale: settings.avatarScale + delta }).then(setSettings);
   };
-  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'avatarScale' | 'startWithWindows'>>) => {
+  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'avatarScale' | 'startWithWindows'>>) => {
     void window.ylw.settings.update(patch).then(setSettings);
   };
   const importVrm = () => {
@@ -91,7 +101,7 @@ export default function App() {
       onPointerUp={pointerUp}
       onPointerCancel={pointerUp}
       onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => { setHovered(false); drag.current = null; }}
+      onPointerLeave={() => { setHovered(false); drag.current = null; window.ylw.window.setDragging(false); }}
       onContextMenu={(event) => { event.preventDefault(); window.ylw.window.showContextMenu(); }}
     >
       {message && <div className="speech" role="status">{message}</div>}
@@ -100,6 +110,7 @@ export default function App() {
         scale={settings.avatarScale}
         hovered={hovered}
         reaction={reaction}
+        walkState={walkState}
         onAvatarError={avatarError}
       />
       {!settings.clickThrough && hovered && (
@@ -113,12 +124,13 @@ export default function App() {
         <section className="settings-popover" onPointerDown={(event) => event.stopPropagation()} aria-label="YLW settings">
           <div className="settings-heading"><span>YLW</span><button aria-label="Close settings" onClick={() => setSettingsOpen(false)}>×</button></div>
           <label><input type="checkbox" checked={settings.clickThrough} onChange={(event) => updateSettings({ clickThrough: event.target.checked })} /> Click-through mode</label>
+          <label><input type="checkbox" checked={settings.autonomousWalking} onChange={(event) => updateSettings({ autonomousWalking: event.target.checked })} /> Autonomous walking</label>
           <label><input type="checkbox" checked={settings.startWithWindows} onChange={(event) => updateSettings({ startWithWindows: event.target.checked })} /> Start with Windows</label>
           <div className="settings-row">
             <button onClick={importVrm}>Import VRM</button>
             <button onClick={() => { void window.ylw.avatar.restoreOriginal(); }}>Bundled YLW</button>
           </div>
-          <button className="text-button" onClick={() => { window.ylw.window.hide(); setSettingsOpen(false); }}>Hide YLW</button>
+          <button className="text-button" onClick={() => { window.ylw.window.setDragging(false); window.ylw.window.hide(); setSettingsOpen(false); }}>Hide YLW</button>
           <p>Use <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Y</kbd> to leave click-through mode.</p>
         </section>
       )}

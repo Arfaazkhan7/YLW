@@ -20,6 +20,7 @@ let settings: SettingsStore;
 let companion: CompanionWindow;
 let tray: Tray | null = null;
 let quitting = false;
+let developmentUrl: string | undefined;
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 
@@ -61,11 +62,23 @@ app.whenReady().then(() => {
     return net.fetch(pathToFileURL(avatar).toString());
   });
 
-  companion = new CompanionWindow(settings);
+  companion = new CompanionWindow(settings, (state) => {
+    if (isDevelopment) console.info(`[YLW] Autonomous walking state: ${state}`);
+    companion?.get()?.webContents.send('companion:walk-state', state);
+  });
   const url = isDevelopment
     ? process.env.VITE_DEV_SERVER_URL!
     : pathToFileURL(join(__dirname, '..', 'dist-renderer', 'index.html')).toString();
+  developmentUrl = url;
   const window = companion.create(url);
+  if (isDevelopment) {
+    // Keep renderer diagnostics in the launch terminal during validation. This
+    // is deliberately development-only and makes WebGL/VRM loader failures
+    // observable without exposing any new renderer privileges.
+    window.webContents.on('console-message', (_event, _level, message, line, sourceId) => {
+      console.info(`[YLW renderer] ${sourceId}:${line} ${message}`);
+    });
+  }
   window.on('close', (event) => {
     if (!quitting) {
       event.preventDefault();
@@ -74,7 +87,6 @@ app.whenReady().then(() => {
   });
   window.webContents.on('did-finish-load', () => {
     window.webContents.send('companion:greeting', "Hey! I'm YLW.");
-    captureDevelopmentRenderer(window, url);
   });
   createTray();
   registerIpc();
@@ -86,17 +98,24 @@ app.whenReady().then(() => {
 
 function captureDevelopmentRenderer(window: BrowserWindow, url: string): void {
   if (!isDevelopment || process.env.YLW_CAPTURE !== '1') return;
-  const name = url.includes('staticAvatar=1') ? 'electron-static.png' : 'electron-animated.png';
+  const canvasCapture = process.env.YLW_WALK_TEST === '1';
+  const name = canvasCapture ? 'electron-walking-canvas.png' : url.includes('staticAvatar=1') ? 'electron-static.png' : 'electron-animated.png';
   const output = join(app.getAppPath(), 'docs', 'diagnostics', name);
   // This captures only this application's compositor output. It never reads
   // the user's display, other windows, microphone, camera, or network.
+  const delay = Math.max(0, Number(process.env.YLW_CAPTURE_DELAY_MS) || 10000);
   setTimeout(() => {
-    void window.webContents.capturePage().then((image) => {
+    const capture = canvasCapture
+      ? window.webContents.executeJavaScript(`(() => document.querySelector('canvas')?.toDataURL('image/png') ?? '')()`)
+        .then((dataUrl) => nativeImage.createFromDataURL(dataUrl))
+      : window.webContents.capturePage();
+    void capture.then((image) => {
+      if (image.isEmpty()) throw new Error('The renderer capture returned an empty image.');
       mkdirSync(join(app.getAppPath(), 'docs', 'diagnostics'), { recursive: true });
       writeFileSync(output, image.toPNG());
       console.info(`[YLW] Captured renderer verification: ${output}`);
     }).catch((error: unknown) => console.error('[YLW] Renderer capture failed', error));
-  }, 10000);
+  }, delay);
 }
 
 app.on('before-quit', () => { quitting = true; });
@@ -113,9 +132,16 @@ function registerIpc(): void {
       companion.moveBy(Math.max(-100, Math.min(100, x)), Math.max(-100, Math.min(100, y)));
     }
   });
+  ipcMain.on('window:drag-state', (_event, active: unknown) => {
+    companion.setAutonomousPaused(Boolean(active));
+  });
   ipcMain.on('window:hide', () => companion.hide());
   ipcMain.on('window:show-context-menu', () => showContextMenu());
   ipcMain.handle('avatar:get-url', () => (activeAvatarPath() ? 'ylw-avatar://active' : null));
+  ipcMain.on('avatar:ready', () => {
+    const window = companion.get();
+    if (window && developmentUrl) captureDevelopmentRenderer(window, developmentUrl);
+  });
   ipcMain.handle('avatar:restore-original', () => {
     updateSettings({ avatarKind: 'built-in', avatarPath: undefined });
     companion.get()?.webContents.send('avatar:changed');
@@ -129,6 +155,7 @@ function validateSettingsPatch(input: unknown): Record<string, unknown> {
   const value = input as Record<string, unknown>;
   const patch: Record<string, unknown> = {};
   if (typeof value.clickThrough === 'boolean') patch.clickThrough = value.clickThrough;
+  if (typeof value.autonomousWalking === 'boolean') patch.autonomousWalking = value.autonomousWalking;
   if (typeof value.avatarScale === 'number' && Number.isFinite(value.avatarScale)) patch.avatarScale = value.avatarScale;
   if (typeof value.startWithWindows === 'boolean') patch.startWithWindows = value.startWithWindows;
   return patch;
@@ -152,6 +179,7 @@ function bundledAvatarPath(): string | undefined {
 function updateSettings(patch: Record<string, unknown>) {
   const next = settings.update(patch);
   companion.setClickThrough(next.clickThrough);
+  if (Object.prototype.hasOwnProperty.call(patch, 'autonomousWalking')) companion.setAutonomousWalking(next.autonomousWalking);
   if (process.platform === 'win32' && Object.prototype.hasOwnProperty.call(patch, 'startWithWindows')) {
     app.setLoginItemSettings({ openAtLogin: next.startWithWindows });
   }
@@ -219,6 +247,10 @@ function rebuildTrayMenu(): void {
     {
       label: 'Click-through mode', type: 'checkbox', checked: current.clickThrough,
       click: () => updateSettings({ clickThrough: !settings.get().clickThrough }),
+    },
+    {
+      label: 'Autonomous walking', type: 'checkbox', checked: current.autonomousWalking,
+      click: () => updateSettings({ autonomousWalking: !settings.get().autonomousWalking }),
     },
     {
       label: 'Character size', submenu: [

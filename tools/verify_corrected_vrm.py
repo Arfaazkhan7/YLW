@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import json
+import math
 import struct
 import bpy
 
@@ -46,6 +47,31 @@ def main() -> None:
     for required_key in ("Blink", "Happy", "Aa", "Ih", "Ou", "Ee", "Oh", "Surprised"):
         if required_key not in keys:
             raise RuntimeError(f"Missing facial shape key: {required_key}")
+    # Exercise the imported blink target before accepting the asset.  A bad
+    # morph target can be present in the manifest but still pull vertices to
+    # invalid coordinates when the runtime sets its expression weight.
+    basis = mesh.data.shape_keys.key_blocks[0]
+    blink = mesh.data.shape_keys.key_blocks["Blink"]
+    moved_vertices = 0
+    largest_blink_delta = 0.0
+    for base_point, blink_point in zip(basis.data, blink.data):
+        delta = (blink_point.co - base_point.co).length
+        if not math.isfinite(delta):
+            raise RuntimeError("Blink target contains non-finite vertex coordinates")
+        if delta > 0.000001:
+            moved_vertices += 1
+            largest_blink_delta = max(largest_blink_delta, delta)
+    if moved_vertices == 0:
+        raise RuntimeError("Blink target does not affect any vertices")
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    for weight in (0.0, 0.5, 1.0):
+        blink.value = weight
+        bpy.context.view_layer.update()
+        evaluated = mesh.evaluated_get(depsgraph)
+        for vertex in evaluated.data.vertices:
+            if not all(math.isfinite(component) for component in vertex.co):
+                raise RuntimeError(f"Blink weight {weight} produced invalid geometry")
+    blink.value = 0.0
     materials = [material for material in mesh.data.materials if material]
     textured = 0
     for material in materials:
@@ -58,6 +84,8 @@ def main() -> None:
     print("polygons", len(mesh.data.polygons))
     print("bones", len(armature.data.bones))
     print("shape_keys", keys)
+    print("blink_vertices", moved_vertices)
+    print("blink_max_delta", largest_blink_delta)
     print("textured_materials", textured)
     print("vrm_extensions", sorted(used))
 

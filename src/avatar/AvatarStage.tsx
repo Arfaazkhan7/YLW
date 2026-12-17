@@ -2,13 +2,14 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm';
+import { VRMLoaderPlugin, VRMUtils, type VRM, type VRMHumanBoneName } from '@pixiv/three-vrm';
 
 interface AvatarStageProps {
   avatarUrl: string | null;
   scale: number;
   hovered: boolean;
   reaction: number;
+  walkState: WalkState;
   onAvatarError: (message: string) => void;
 }
 
@@ -24,8 +25,10 @@ const HAIR_LIGHT = 0x603021;
 const SWEATER = 0xfff4ee;
 const DENIM = 0x9aabba;
 
-export function AvatarStage({ avatarUrl, scale, hovered, reaction, onAvatarError }: AvatarStageProps) {
+export function AvatarStage({ avatarUrl, scale, hovered, reaction, walkState, onAvatarError }: AvatarStageProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const walkStateRef = useRef<WalkState>(walkState);
+  walkStateRef.current = walkState;
   const stateRef = useRef<{
     host: THREE.Group;
     active: AnimatedAvatar | null;
@@ -41,7 +44,14 @@ export function AvatarStage({ avatarUrl, scale, hovered, reaction, onAvatarError
     camera.position.set(0, 0.45, 10);
     camera.lookAt(0, 0.45, 0);
 
-    const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'high-performance' });
+    // Retain one frame only for the development renderer-capture route. The
+    // normal desktop companion keeps the faster default framebuffer behavior.
+    const renderer = new THREE.WebGLRenderer({
+      alpha: true,
+      antialias: true,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: new URLSearchParams(window.location.search).get('captureCanvas') === '1',
+    });
     renderer.setClearColor(0x000000, 0);
     // A 1.5 DPR ceiling keeps the detailed VRM crisp without overloading AMD
     // integrated GPUs at desktop-companion window sizes.
@@ -92,7 +102,10 @@ export function AvatarStage({ avatarUrl, scale, hovered, reaction, onAvatarError
       const delta = Math.min((now - previous) / 1000, 0.08);
       previous = now;
       const active = runtime.active;
-      if (!document.hidden && active) {
+      // A transparent Electron window can transiently report `hidden` while
+      // its bounds are changing. Continue drawing so walking never produces
+      // a blank companion window.
+      if (active) {
         active.update(now / 1000, delta);
         renderer.render(scene, camera);
       }
@@ -123,6 +136,12 @@ export function AvatarStage({ avatarUrl, scale, hovered, reaction, onAvatarError
   }, [hovered]);
 
   useEffect(() => {
+    const state = stateRef.current;
+    if (!state?.active) return;
+    state.active.root.userData.ylwWalkState = walkState;
+  }, [walkState]);
+
+  useEffect(() => {
     if (reaction > 0) stateRef.current?.active?.react?.();
   }, [reaction]);
 
@@ -145,8 +164,11 @@ export function AvatarStage({ avatarUrl, scale, hovered, reaction, onAvatarError
         }
         if (state.active) disposeObject(state.active.root);
         state.host.clear();
+        avatar.root.userData.ylwWalkState = walkStateRef.current;
         state.host.add(avatar.root);
         state.active = avatar;
+        console.info('[YLW] VRM scene is ready for rendering.');
+        window.ylw.avatar.ready();
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -400,10 +422,14 @@ async function loadVrm(url: string, renderer: THREE.WebGLRenderer): Promise<Anim
   const positioned = new THREE.Box3().setFromObject(vrm.scene);
   vrm.scene.position.y = -2.35 - positioned.min.y;
   const baseY = vrm.scene.position.y;
-  const head = vrm.scene.getObjectByName('head');
   const staticValidation = new URLSearchParams(window.location.search).get('staticAvatar') === '1';
   let reactionUntil = 0;
   const baseScale = vrm.scene.scale.clone();
+  const bones = getHumanoidBones(vrm);
+  const restRotations = new Map<THREE.Object3D, THREE.Euler>();
+  Object.values(bones).forEach((bone) => { if (bone) restRotations.set(bone, bone.rotation.clone()); });
+  const blink = createBlinkController();
+  vrm.expressionManager?.setValue('blink', 0);
   return {
     root: vrm.scene,
     react: () => { reactionUntil = performance.now() + 560; },
@@ -412,19 +438,109 @@ async function loadVrm(url: string, renderer: THREE.WebGLRenderer): Promise<Anim
       // leaves skinning, expressions, spring bones, and hover motion untouched
       // so the exported rest pose can be verified before animation is enabled.
       if (staticValidation) return;
-      const blinkPhase = elapsed % 4.8;
-      const blink = blinkPhase < 0.13 ? 0.12 + blinkPhase * 5.8 : blinkPhase < 0.22 ? 0.65 : 1;
-      vrm.expressionManager?.setValue('blink', blink);
-      if (head) head.rotation.z = Math.sin(elapsed * 1.3) * 0.018;
+      const walking = vrm.scene.userData.ylwWalkState as WalkState | undefined;
+      const isWalking = walking === 'WALKING_LEFT' || walking === 'WALKING_RIGHT';
+      const walkDirection = walking === 'WALKING_LEFT' ? -1 : 1;
+      const phase = elapsed * 7.2;
+      // Blink is independent of locomotion. Idle eyes are always fully open
+      // (weight 0); the controller briefly moves 0 -> 1 -> 0 at randomized intervals.
+      vrm.expressionManager?.setValue('blink', blink.update(delta));
+      applyHumanoidPose(bones, restRotations, isWalking, walkDirection, phase, delta);
       const hoverLift = vrm.scene.userData.ylwHovered ? 0.09 : 0;
-      vrm.scene.position.y += (baseY + hoverLift - vrm.scene.position.y) * 0.12;
+      const walkBounce = isWalking ? Math.abs(Math.sin(phase)) * 0.025 : 0;
+      vrm.scene.position.y += (baseY + hoverLift + walkBounce - vrm.scene.position.y) * Math.min(1, delta * 9);
       const remaining = reactionUntil - performance.now();
       const pulse = remaining > 0 ? 1 + Math.sin((1 - remaining / 560) * Math.PI) * 0.045 : 1;
       vrm.scene.scale.copy(baseScale).multiplyScalar(pulse);
       vrm.expressionManager?.setValue('happy', remaining > 0 ? 0.35 : 0);
-      vrm.update(delta);
+      // The repaired avatar has a stable static rig but its exported
+      // constraint/spring-bone simulation is not suitable for runtime. Apply
+      // only facial morphs; the mapped raw humanoid bones below are animated
+      // directly and need no secondary physics update.
+      vrm.expressionManager?.update();
     },
   };
+}
+
+type HumanoidBones = Partial<Record<VRMHumanBoneName, THREE.Object3D>>;
+
+function getHumanoidBones(vrm: VRM): HumanoidBones {
+  const names: VRMHumanBoneName[] = [
+    'hips', 'spine', 'chest', 'neck', 'head',
+    'leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm',
+    'leftUpperLeg', 'rightUpperLeg', 'leftLowerLeg', 'rightLowerLeg',
+    'leftFoot', 'rightFoot',
+  ];
+  return Object.fromEntries(names.map((name) => [name, vrm.humanoid?.getRawBoneNode(name)])) as HumanoidBones;
+}
+
+function createBlinkController() {
+  let untilNext = 2.2 + Math.random() * 3.8;
+  let progress = -1;
+  const duration = 0.19;
+  return {
+    update(delta: number): number {
+      if (progress < 0) {
+        untilNext -= delta;
+        if (untilNext > 0) return 0;
+        progress = 0;
+      }
+      progress += delta / duration;
+      if (progress >= 1) {
+        progress = -1;
+        untilNext = 2.5 + Math.random() * 4.5;
+        return 0;
+      }
+      // A smooth closed peak, with open eyes at both ends of the blink.
+      return Math.sin(progress * Math.PI);
+    },
+  };
+}
+
+function applyHumanoidPose(
+  bones: HumanoidBones,
+  rest: Map<THREE.Object3D, THREE.Euler>,
+  walking: boolean,
+  direction: number,
+  phase: number,
+  delta: number,
+): void {
+  const set = (name: VRMHumanBoneName, x = 0, y = 0, z = 0) => {
+    const bone = bones[name];
+    const base = bone && rest.get(bone);
+    if (!bone || !base) return;
+    const blend = Math.min(1, delta * 10);
+    bone.rotation.x += (base.x + x - bone.rotation.x) * blend;
+    bone.rotation.y += (base.y + y - bone.rotation.y) * blend;
+    bone.rotation.z += (base.z + z - bone.rotation.z) * blend;
+  };
+  if (!walking) {
+    set('spine', 0, 0, Math.sin(phase * 0.16) * 0.012);
+    set('chest', 0, 0, Math.sin(phase * 0.16 + 0.4) * 0.01);
+    set('neck', 0, 0, 0);
+    set('head', 0, Math.sin(phase * 0.11) * 0.025, Math.sin(phase * 0.17) * 0.014);
+    for (const name of ['leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm', 'leftUpperLeg', 'rightUpperLeg', 'leftLowerLeg', 'rightLowerLeg', 'leftFoot', 'rightFoot'] as VRMHumanBoneName[]) set(name);
+    return;
+  }
+  const stride = Math.sin(phase) * 0.44;
+  const leftStride = stride;
+  const rightStride = -stride;
+  const knee = (value: number) => Math.max(0, -value) * 0.58;
+  set('hips', 0, Math.sin(phase * 2) * 0.025, Math.sin(phase) * 0.035 * direction);
+  set('spine', 0, 0, Math.sin(phase) * -0.035 * direction);
+  set('chest', 0, 0, Math.sin(phase) * -0.025 * direction);
+  set('neck', 0, 0, 0);
+  set('head', Math.sin(phase * 2) * 0.018, Math.sin(phase) * 0.04 * direction, 0);
+  set('leftUpperLeg', leftStride);
+  set('rightUpperLeg', rightStride);
+  set('leftLowerLeg', knee(leftStride));
+  set('rightLowerLeg', knee(rightStride));
+  set('leftFoot', Math.max(0, leftStride) * -0.22);
+  set('rightFoot', Math.max(0, rightStride) * -0.22);
+  set('leftUpperArm', -rightStride * 0.55);
+  set('rightUpperArm', -leftStride * 0.55);
+  set('leftLowerArm', 0.08 + Math.max(0, rightStride) * 0.18);
+  set('rightLowerArm', 0.08 + Math.max(0, leftStride) * 0.18);
 }
 
 function configureVrmMaterials(root: THREE.Object3D, renderer: THREE.WebGLRenderer): void {

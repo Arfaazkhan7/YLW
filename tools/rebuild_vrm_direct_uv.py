@@ -173,8 +173,14 @@ def skin_mesh(obj: bpy.types.Object, armature: bpy.types.Object) -> None:
     modifier.object = armature
 
 
-def face_region(point: Vector) -> bool:
-    return point.y < -0.12 and abs(point.x) < 0.28 and 0.23 < point.z < 0.68
+def eyelid_region(point: Vector) -> bool:
+    if point.y >= -0.16:
+        return False
+    return any(((point.x - centre) / 0.070) ** 2 + ((point.z - 0.525) / 0.034) ** 2 < 1.0 for centre in (-0.105, 0.105))
+
+
+def mouth_region(point: Vector) -> bool:
+    return point.y < -0.16 and abs(point.x) < 0.115 and 0.295 < point.z < 0.375
 
 
 def make_shape_keys(obj: bpy.types.Object) -> None:
@@ -184,12 +190,10 @@ def make_shape_keys(obj: bpy.types.Object) -> None:
         for index, point in enumerate(key.data):
             base = basis.data[index].co
             point.co = base
-            if not face_region(base):
-                continue
             x, z = base.x, base.z
-            if kind == "blink" and 0.44 < z < 0.61 and .055 < abs(x) < .25:
-                point.co.z = .53 + (z - .53) * .16
-            elif .26 < z < .42 and abs(x) < .16:
+            if kind == "blink" and eyelid_region(base):
+                point.co.z = .525 + (z - .525) * .20
+            elif mouth_region(base):
                 if kind == "happy": point.co.z += .025 * (1 - abs(x) / .16)
                 elif kind == "aa": point.co.z = .34 + (z - .34) * 1.42
                 elif kind == "ih": point.co.x *= 1.22
