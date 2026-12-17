@@ -1,0 +1,97 @@
+import { app } from 'electron';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+export type AvatarKind = 'built-in' | 'vrm';
+
+export interface AppSettings {
+  schemaVersion: 1;
+  avatarKind: AvatarKind;
+  avatarPath?: string;
+  clickThrough: boolean;
+  avatarScale: number;
+  startWithWindows: boolean;
+  lastBounds?: { x: number; y: number; width: number; height: number };
+}
+
+const defaults: AppSettings = {
+  schemaVersion: 1,
+  avatarKind: 'built-in',
+  clickThrough: false,
+  avatarScale: 1,
+  startWithWindows: false,
+};
+
+/** Deliberately tiny JSON store: no cloud sync and no third-party telemetry. */
+export class SettingsStore {
+  private readonly filePath: string;
+  private value: AppSettings;
+
+  constructor() {
+    this.filePath = join(app.getPath('userData'), 'ylw-settings.json');
+    this.value = this.read();
+  }
+
+  get(): AppSettings {
+    return { ...this.value, lastBounds: this.value.lastBounds && { ...this.value.lastBounds } };
+  }
+
+  update(patch: Partial<AppSettings>): AppSettings {
+    const next: AppSettings = {
+      ...this.value,
+      ...patch,
+      schemaVersion: 1,
+    };
+
+    next.avatarScale = clamp(Number(next.avatarScale) || 1, 0.7, 1.35);
+    next.clickThrough = Boolean(next.clickThrough);
+    next.startWithWindows = Boolean(next.startWithWindows);
+    next.avatarKind = next.avatarKind === 'vrm' && next.avatarPath ? 'vrm' : 'built-in';
+    if (next.avatarKind === 'built-in') delete next.avatarPath;
+    if (next.lastBounds && !isValidBounds(next.lastBounds)) delete next.lastBounds;
+
+    this.value = next;
+    this.write();
+    return this.get();
+  }
+
+  private read(): AppSettings {
+    try {
+      if (!existsSync(this.filePath)) return { ...defaults };
+      const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<AppSettings>;
+      return this.sanitise(parsed);
+    } catch {
+      return { ...defaults };
+    }
+  }
+
+  private sanitise(value: Partial<AppSettings>): AppSettings {
+    return {
+      ...defaults,
+      avatarKind: value.avatarKind === 'vrm' && typeof value.avatarPath === 'string' ? 'vrm' : 'built-in',
+      avatarPath: typeof value.avatarPath === 'string' ? value.avatarPath : undefined,
+      clickThrough: Boolean(value.clickThrough),
+      avatarScale: clamp(Number(value.avatarScale) || 1, 0.7, 1.35),
+      startWithWindows: Boolean(value.startWithWindows),
+      lastBounds: value.lastBounds && isValidBounds(value.lastBounds) ? value.lastBounds : undefined,
+      schemaVersion: 1,
+    };
+  }
+
+  private write(): void {
+    mkdirSync(dirname(this.filePath), { recursive: true });
+    const temporary = `${this.filePath}.tmp`;
+    writeFileSync(temporary, JSON.stringify(this.value, null, 2), 'utf8');
+    renameSync(temporary, this.filePath);
+  }
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function isValidBounds(value: NonNullable<AppSettings['lastBounds']>): boolean {
+  return [value.x, value.y, value.width, value.height].every(Number.isFinite)
+    && value.width >= 220 && value.width <= 900
+    && value.height >= 260 && value.height <= 1000;
+}

@@ -1,0 +1,40 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const electron_1 = require("electron");
+const api = {
+    settings: {
+        get: () => electron_1.ipcRenderer.invoke('settings:get'),
+        update: (patch) => electron_1.ipcRenderer.invoke('settings:update', patch),
+    },
+    avatar: {
+        import: () => electron_1.ipcRenderer.invoke('avatar:import'),
+        restoreOriginal: () => electron_1.ipcRenderer.invoke('avatar:restore-original'),
+        getUrl: () => electron_1.ipcRenderer.invoke('avatar:get-url'),
+    },
+    window: {
+        moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),
+        showContextMenu: () => electron_1.ipcRenderer.send('window:show-context-menu'),
+        hide: () => electron_1.ipcRenderer.send('window:hide'),
+    },
+    onSettingsChanged: (listener) => {
+        const callback = () => listener();
+        electron_1.ipcRenderer.on('settings:changed', callback);
+        return () => electron_1.ipcRenderer.removeListener('settings:changed', callback);
+    },
+    onAvatarChanged: (listener) => {
+        const callback = () => listener();
+        electron_1.ipcRenderer.on('avatar:changed', callback);
+        return () => electron_1.ipcRenderer.removeListener('avatar:changed', callback);
+    },
+    onGreeting: (listener) => {
+        const callback = (_event, message) => listener(message);
+        electron_1.ipcRenderer.on('companion:greeting', callback);
+        return () => electron_1.ipcRenderer.removeListener('companion:greeting', callback);
+    },
+    onOpenSettings: (listener) => {
+        const callback = () => listener();
+        electron_1.ipcRenderer.on('settings:open', callback);
+        return () => electron_1.ipcRenderer.removeListener('settings:open', callback);
+    },
+};
+electron_1.contextBridge.exposeInMainWorld('ylw', api);

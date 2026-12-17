@@ -1,0 +1,66 @@
+{
+  "name": "ylw-desktop-companion",
+  "version": "0.1.0",
+  "description": "YLW is a local, transparent desktop companion for Windows.",
+  "main": "dist-electron/main.js",
+  "author": "YLW",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -k \"npm:dev:renderer\" \"npm:dev:electron\"",
+    "dev:renderer": "vite --host 127.0.0.1",
+    "dev:electron": "wait-on tcp:5173 && npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .",
+    "build": "npm run build:renderer && npm run build:main",
+    "build:renderer": "tsc -p tsconfig.renderer.json --noEmit && vite build",
+    "build:main": "tsc -p tsconfig.electron.json",
+    "start": "set \"ELECTRON_RUN_AS_NODE=\" && electron .",
+    "dist:win": "npm run build && electron-builder --win nsis",
+    "typecheck": "tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.renderer.json --noEmit"
+  },
+  "dependencies": {
+    "@pixiv/three-vrm": "^3.4.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.169.0"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^3.7.1",
+    "@types/node": "^22.7.4",
+    "@types/react": "^18.3.11",
+    "@types/react-dom": "^18.3.1",
+    "@types/three": "^0.169.0",
+    "@vitejs/plugin-react": "^4.3.2",
+    "concurrently": "^9.0.1",
+    "cross-env": "^7.0.3",
+    "electron": "^33.0.2",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.8",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.ylw.companion",
+    "productName": "YLW",
+    "asar": true,
+    "files": [
+      "dist-electron/**/*",
+      "dist-renderer/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "assets/avatar/YLW.vrm",
+        "to": "assets/avatar/YLW.vrm"
+      }
+    ],
+    "win": {
+      "target": ["nsis"],
+      "artifactName": "YLW-Setup-${version}.${ext}",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

@@ -1,0 +1,263 @@
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  net,
+  protocol,
+  Tray,
+} from 'electron';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { basename, extname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { SettingsStore } from './settings';
+import { CompanionWindow } from './window-manager';
+
+let settings: SettingsStore;
+let companion: CompanionWindow;
+let tray: Tray | null = null;
+let quitting = false;
+
+const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
+
+// Three.js loads the VRM with fetch/XHR, so this scheme must be declared before
+// Electron's ready event. Registering only the handler later leaves the scheme
+// unsupported in packaged renderers and results in a transparent canvas.
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'ylw-avatar',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+}
+
+app.on('second-instance', () => {
+  companion?.show();
+  companion?.get()?.focus();
+});
+
+app.whenReady().then(() => {
+  settings = new SettingsStore();
+  protocol.handle('ylw-avatar', (request) => {
+    const requestUrl = new URL(request.url);
+    if (requestUrl.hostname !== 'active') {
+      return new Response('Unknown YLW avatar resource', { status: 404 });
+    }
+    const avatar = activeAvatarPath();
+    if (!avatar) return new Response('Bundled YLW VRM is unavailable', { status: 404 });
+    console.info(`[YLW] Serving active VRM: ${avatar}`);
+    return net.fetch(pathToFileURL(avatar).toString());
+  });
+
+  companion = new CompanionWindow(settings);
+  const url = isDevelopment
+    ? process.env.VITE_DEV_SERVER_URL!
+    : pathToFileURL(join(__dirname, '..', 'dist-renderer', 'index.html')).toString();
+  const window = companion.create(url);
+  window.on('close', (event) => {
+    if (!quitting) {
+      event.preventDefault();
+      companion.hide();
+    }
+  });
+  window.webContents.on('did-finish-load', () => {
+    window.webContents.send('companion:greeting', "Hey! I'm YLW.");
+    captureDevelopmentRenderer(window, url);
+  });
+  createTray();
+  registerIpc();
+  globalShortcut.register('CommandOrControl+Shift+Y', () => {
+    const current = settings.get();
+    updateSettings({ clickThrough: !current.clickThrough });
+  });
+});
+
+function captureDevelopmentRenderer(window: BrowserWindow, url: string): void {
+  if (!isDevelopment || process.env.YLW_CAPTURE !== '1') return;
+  const name = url.includes('staticAvatar=1') ? 'electron-static.png' : 'electron-animated.png';
+  const output = join(app.getAppPath(), 'docs', 'diagnostics', name);
+  // This captures only this application's compositor output. It never reads
+  // the user's display, other windows, microphone, camera, or network.
+  setTimeout(() => {
+    void window.webContents.capturePage().then((image) => {
+      mkdirSync(join(app.getAppPath(), 'docs', 'diagnostics'), { recursive: true });
+      writeFileSync(output, image.toPNG());
+      console.info(`[YLW] Captured renderer verification: ${output}`);
+    }).catch((error: unknown) => console.error('[YLW] Renderer capture failed', error));
+  }, 10000);
+}
+
+app.on('before-quit', () => { quitting = true; });
+app.on('will-quit', () => globalShortcut.unregisterAll());
+
+function registerIpc(): void {
+  ipcMain.handle('settings:get', () => settings.get());
+  ipcMain.handle('settings:update', (_event, input: unknown) => {
+    const patch = validateSettingsPatch(input);
+    return updateSettings(patch);
+  });
+  ipcMain.on('window:move-by', (_event, x: unknown, y: unknown) => {
+    if (typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)) {
+      companion.moveBy(Math.max(-100, Math.min(100, x)), Math.max(-100, Math.min(100, y)));
+    }
+  });
+  ipcMain.on('window:hide', () => companion.hide());
+  ipcMain.on('window:show-context-menu', () => showContextMenu());
+  ipcMain.handle('avatar:get-url', () => (activeAvatarPath() ? 'ylw-avatar://active' : null));
+  ipcMain.handle('avatar:restore-original', () => {
+    updateSettings({ avatarKind: 'built-in', avatarPath: undefined });
+    companion.get()?.webContents.send('avatar:changed');
+    return { ok: true };
+  });
+  ipcMain.handle('avatar:import', async () => importAvatar());
+}
+
+function validateSettingsPatch(input: unknown): Record<string, unknown> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const value = input as Record<string, unknown>;
+  const patch: Record<string, unknown> = {};
+  if (typeof value.clickThrough === 'boolean') patch.clickThrough = value.clickThrough;
+  if (typeof value.avatarScale === 'number' && Number.isFinite(value.avatarScale)) patch.avatarScale = value.avatarScale;
+  if (typeof value.startWithWindows === 'boolean') patch.startWithWindows = value.startWithWindows;
+  return patch;
+}
+
+function activeAvatarPath(): string | undefined {
+  const selected = settings.get();
+  if (selected.avatarKind === 'vrm' && selected.avatarPath && existsSync(selected.avatarPath)) {
+    return selected.avatarPath;
+  }
+  return bundledAvatarPath();
+}
+
+function bundledAvatarPath(): string | undefined {
+  const path = app.isPackaged
+    ? join(process.resourcesPath, 'assets', 'avatar', 'YLW.vrm')
+    : join(app.getAppPath(), 'assets', 'avatar', 'YLW.vrm');
+  return existsSync(path) ? path : undefined;
+}
+
+function updateSettings(patch: Record<string, unknown>) {
+  const next = settings.update(patch);
+  companion.setClickThrough(next.clickThrough);
+  if (process.platform === 'win32' && Object.prototype.hasOwnProperty.call(patch, 'startWithWindows')) {
+    app.setLoginItemSettings({ openAtLogin: next.startWithWindows });
+  }
+  rebuildTrayMenu();
+  companion.get()?.webContents.send('settings:changed');
+  return next;
+}
+
+async function importAvatar(): Promise<{ ok: boolean; error?: string }> {
+  const owner = companion.get();
+  if (!owner) return { ok: false, error: 'YLW window is not ready.' };
+  const result = await dialog.showOpenDialog(owner, {
+    title: 'Import VRM avatar',
+    properties: ['openFile'],
+    filters: [{ name: 'VRM avatar', extensions: ['vrm'] }],
+  });
+  if (result.canceled || !result.filePaths[0]) return { ok: false };
+
+  const source = result.filePaths[0];
+  try {
+    validateVrm(source);
+    const avatarDirectory = join(app.getPath('userData'), 'avatars');
+    mkdirSync(avatarDirectory, { recursive: true });
+    const destination = join(avatarDirectory, `imported-${Date.now()}.vrm`);
+    copyFileSync(source, destination);
+    updateSettings({ avatarKind: 'vrm', avatarPath: destination });
+    companion.get()?.webContents.send('avatar:changed');
+    return { ok: true };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'The selected file is not a valid VRM file.';
+    await dialog.showMessageBox(owner, { type: 'error', title: 'Could not import avatar', message });
+    return { ok: false, error: message };
+  }
+}
+
+function validateVrm(filePath: string): void {
+  if (extname(filePath).toLowerCase() !== '.vrm') throw new Error('Please select a .vrm file.');
+  const stats = statSync(filePath);
+  if (!stats.isFile() || stats.size < 24 || stats.size > 150 * 1024 * 1024) {
+    throw new Error('VRM files must be between 24 bytes and 150 MB.');
+  }
+  const signature = readFileSync(filePath).subarray(0, 4).toString('ascii');
+  if (signature !== 'glTF') throw new Error('This file is not a binary glTF/VRM asset.');
+}
+
+function createTray(): void {
+  const icon = nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(`
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <circle cx="32" cy="32" r="30" fill="#fff7f3"/><path d="M12 35c0-19 10-27 21-27 13 0 22 11 20 29-4-8-12-16-21-17-8 4-13 11-20 15Z" fill="#45251f"/>
+      <circle cx="23" cy="34" r="5" fill="#5d3529"/><circle cx="41" cy="34" r="5" fill="#5d3529"/><path d="M26 45c4 4 8 4 12 0" fill="none" stroke="#d97975" stroke-width="3" stroke-linecap="round"/>
+    </svg>`).toString('base64')}`);
+  tray = new Tray(icon.resize({ width: 20, height: 20 }));
+  tray.setToolTip('YLW desktop companion');
+  tray.on('click', () => companion.show());
+  rebuildTrayMenu();
+}
+
+function rebuildTrayMenu(): void {
+  if (!tray) return;
+  const current = settings.get();
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Show YLW', click: () => companion.show() },
+    { label: 'Hide YLW', click: () => companion.hide() },
+    { type: 'separator' },
+    {
+      label: 'Click-through mode', type: 'checkbox', checked: current.clickThrough,
+      click: () => updateSettings({ clickThrough: !settings.get().clickThrough }),
+    },
+    {
+      label: 'Character size', submenu: [
+        { label: 'Small', type: 'radio', checked: current.avatarScale === 0.8, click: () => updateSettings({ avatarScale: 0.8 }) },
+        { label: 'Default', type: 'radio', checked: current.avatarScale === 1, click: () => updateSettings({ avatarScale: 1 }) },
+        { label: 'Large', type: 'radio', checked: current.avatarScale === 1.2, click: () => updateSettings({ avatarScale: 1.2 }) },
+      ],
+    },
+    { type: 'separator' },
+    { label: 'Import custom VRM…', click: () => void importAvatar() },
+    { label: 'Use bundled YLW', click: () => { updateSettings({ avatarKind: 'built-in', avatarPath: undefined }); companion.get()?.webContents.send('avatar:changed'); } },
+    { label: 'Reset position', click: () => companion.resetPosition() },
+    {
+      label: 'Start with Windows', type: 'checkbox', checked: current.startWithWindows,
+      click: () => updateSettings({ startWithWindows: !settings.get().startWithWindows }),
+    },
+    { label: 'Application settings…', click: () => openSettings() },
+    { type: 'separator' },
+    { label: 'Exit YLW', click: () => app.quit() },
+  ]));
+}
+
+function showContextMenu(): void {
+  const current = settings.get();
+  const menu = Menu.buildFromTemplate([
+    { label: current.clickThrough ? 'Enable interaction' : 'Enable click-through', click: () => updateSettings({ clickThrough: !current.clickThrough }) },
+    { label: 'Make smaller', click: () => updateSettings({ avatarScale: current.avatarScale - 0.1 }) },
+    { label: 'Make larger', click: () => updateSettings({ avatarScale: current.avatarScale + 0.1 }) },
+    { type: 'separator' },
+    { label: 'Import VRM…', click: () => void importAvatar() },
+    { label: 'Reset position', click: () => companion.resetPosition() },
+    { label: 'Settings…', click: () => openSettings() },
+    { type: 'separator' },
+    { label: 'Hide YLW', click: () => companion.hide() },
+  ]);
+  menu.popup({ window: companion.get() ?? undefined });
+}
+
+function openSettings(): void {
+  companion.show();
+  companion.get()?.webContents.send('settings:open');
+}
