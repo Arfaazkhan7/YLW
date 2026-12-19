@@ -19,6 +19,7 @@ const api = {
     ai: {
         getStatus: () => electron_1.ipcRenderer.invoke('ai:get-status'),
         testConnection: () => electron_1.ipcRenderer.invoke('ai:test-connection'),
+        testGeminiBackup: () => electron_1.ipcRenderer.invoke('ai:test-gemini-backup'),
         setGeminiKey: (key) => electron_1.ipcRenderer.invoke('ai:set-gemini-key', key),
         chat: (request) => electron_1.ipcRenderer.invoke('ai:chat', request),
         cancel: (id) => electron_1.ipcRenderer.send('ai:cancel', id),

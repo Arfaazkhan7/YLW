@@ -352,7 +352,7 @@ export default function App() {
     setDragEnabled(false);
   };
 
-  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'aiProvider' | 'aiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'avatarScale' | 'startWithWindows'>>) => {
+  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'avatarScale' | 'startWithWindows'>>) => {
     void window.ylw.settings.update(patch).then(setSettings);
   };
   const sendChat = () => {
@@ -393,7 +393,7 @@ export default function App() {
   const testAiConnection = () => {
     setAiNotice('Testing connection…');
     void window.ylw.ai.testConnection().then((result) => {
-      setAiStatus({ provider: settings?.aiProvider ?? 'ollama', model: settings?.aiModel ?? '', geminiKeyConfigured: result.geminiKeyConfigured, secureStorageAvailable: result.secureStorageAvailable });
+      setAiStatus({ provider: 'vireonix', model: 'auto', geminiBackupEnabled: settings?.geminiBackupEnabled ?? false, geminiKeyConfigured: result.geminiKeyConfigured, secureStorageAvailable: result.secureStorageAvailable });
       setAiNotice(result.message);
     }).catch(() => setAiNotice('AI connection test failed.'));
   };
@@ -403,6 +403,10 @@ export default function App() {
       if (result.ok) setGeminiKey('');
       refreshAiStatus();
     }).catch(() => setAiNotice('Gemini key could not be saved.'));
+  };
+  const testGeminiBackup = () => {
+    setAiNotice('Testing Gemini backup…');
+    void window.ylw.ai.testGeminiBackup().then((result) => setAiNotice(result.message)).catch(() => setAiNotice('Gemini backup test failed.'));
   };
   const previewAnimation = (animation: YlwAnimationAsset) => {
     const duration = animationDurationMs(animation.id, 3);
@@ -527,14 +531,7 @@ export default function App() {
       {aiSettingsOpen && (
         <section className="ai-settings-popover" ref={aiSettingsRef} onPointerDown={stopPanelPointer} onPointerMove={stopPanelPointer} onPointerUp={stopPanelPointer} aria-label="YLW AI settings">
           <div className="settings-heading"><span>YLW AI</span><button aria-label="Close AI settings" onClick={() => setAiSettingsOpen(false)}>×</button></div>
-          <label>Provider
-            <select value={settings.aiProvider} onChange={(event) => { updateSettings({ aiProvider: event.target.value as YlwSettings['aiProvider'], aiModel: event.target.value === 'gemini' ? 'gemini-2.5-flash' : 'llama3.2:3b' }); setAiNotice(''); }}>
-              <option value="ollama">Ollama (local)</option><option value="gemini">Gemini API (optional)</option>
-            </select>
-          </label>
-          <label>Model
-            <input value={settings.aiModel} maxLength={120} onChange={(event) => updateSettings({ aiModel: event.target.value })} placeholder={settings.aiProvider === 'ollama' ? 'llama3.2:3b' : 'gemini-2.5-flash'} />
-          </label>
+          <div className="ai-provider-note"><strong>Primary: Vireonix Cloud</strong><span>Model: auto · no account or API key required</span></div>
           <label>Personality
             <select value={settings.personality} onChange={(event) => updateSettings({ personality: event.target.value as YlwSettings['personality'] })}>
               <option value="friendly">Friendly</option><option value="playful">Playful</option><option value="focused">Focused</option>
@@ -542,13 +539,15 @@ export default function App() {
           </label>
           <label><input type="checkbox" checked={settings.conversationHistoryEnabled} onChange={(event) => updateSettings({ conversationHistoryEnabled: event.target.checked })} /> Short conversation context</label>
           <label><input type="checkbox" checked={settings.longTermMemoryEnabled} onChange={(event) => updateSettings({ longTermMemoryEnabled: event.target.checked })} /> Local long-term memory</label>
-          {settings.aiProvider === 'gemini' && <div className="gemini-key">
+          <label><input type="checkbox" checked={settings.geminiBackupEnabled} onChange={(event) => updateSettings({ geminiBackupEnabled: event.target.checked })} /> Enable Gemini backup after Vireonix fails</label>
+          <label>Gemini backup model <input value={settings.geminiModel} maxLength={120} onChange={(event) => updateSettings({ geminiModel: event.target.value })} placeholder="gemini-2.5-flash" /></label>
+          <div className="gemini-key">
             <label>Gemini API key <input type="password" value={geminiKey} onChange={(event) => setGeminiKey(event.target.value)} placeholder={aiStatus?.geminiKeyConfigured ? 'Saved securely' : 'Paste free-tier key'} autoComplete="off" /></label>
             <button onClick={saveGeminiKey}>{geminiKey ? 'Save key' : 'Remove key'}</button>
-          </div>}
+          </div>
           <div className="ai-settings-actions"><button onClick={testAiConnection}>Test connection</button><button onClick={() => { void window.ylw.ai.clearHistory(); setChatMessages([]); setAiNotice('Conversation context cleared.'); }}>Clear chat</button></div>
-          <div className="ai-settings-actions"><button onClick={() => { void window.ylw.ai.clearMemory(); setAiNotice('Local long-term memory cleared.'); }}>Clear local memory</button></div>
-          <p>{aiNotice || (settings.aiProvider === 'ollama' ? 'Ollama stays on this PC. Install the selected model before chatting.' : aiStatus?.geminiKeyConfigured ? 'Gemini key is saved with Windows secure storage.' : 'Gemini is optional; a key is required.')}</p>
+          <div className="ai-settings-actions"><button onClick={testGeminiBackup}>Test Gemini backup</button><button onClick={() => { void window.ylw.ai.clearMemory(); setAiNotice('Local long-term memory cleared.'); }}>Clear local memory</button></div>
+          <p>{aiNotice || 'Cloud chats are sent to Vireonix. Its free service may retain submitted conversations and use chat traces for improvement. Local memory never leaves this PC; sensitive or local data is blocked.'}</p>
         </section>
       )}
       {animationPanelOpen && (

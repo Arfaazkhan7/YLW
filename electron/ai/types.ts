@@ -1,4 +1,4 @@
-export type AiProviderId = 'ollama' | 'gemini';
+export type AiProviderId = 'vireonix' | 'gemini';
 export type AiIntent = 'conversation' | 'information' | 'joke' | 'desktop-task' | 'browser-task' | 'reminder' | 'unsupported';
 export type AiEmotion = 'neutral' | 'happy' | 'curious' | 'thoughtful' | 'supportive' | 'playful';
 
@@ -28,6 +28,7 @@ export interface AiConnectionResult {
   ok: boolean;
   message: string;
   models?: string[];
+  backupAvailable?: boolean;
   geminiKeyConfigured: boolean;
   secureStorageAvailable: boolean;
 }
@@ -35,6 +36,7 @@ export interface AiConnectionResult {
 export interface AiStatus {
   provider: AiProviderId;
   model: string;
+  geminiBackupEnabled: boolean;
   geminiKeyConfigured: boolean;
   secureStorageAvailable: boolean;
 }

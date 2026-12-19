@@ -5,17 +5,19 @@ const electron_1 = require("electron");
 const node_fs_1 = require("node:fs");
 const node_path_1 = require("node:path");
 const defaults = {
-    schemaVersion: 6,
+    schemaVersion: 7,
     avatarKind: 'observer',
     clickThrough: false,
     autonomousWalking: true,
     mouseFollow: false,
     mouseFollowSpeed: 92,
     mouseFollowDistance: 155,
-    // Llama 3.2 3B is a practical local default for integrated graphics and
-    // modest RAM. YLW never downloads models automatically.
-    aiProvider: 'ollama',
-    aiModel: 'llama3.2:3b',
+    // Vireonix currently exposes one public routed model. No local model is
+    // bundled, downloaded, or started by YLW.
+    aiProvider: 'vireonix',
+    aiModel: 'auto',
+    geminiBackupEnabled: false,
+    geminiModel: 'gemini-2.5-flash',
     personality: 'friendly',
     conversationHistoryEnabled: true,
     longTermMemoryEnabled: false,
@@ -41,7 +43,7 @@ class SettingsStore {
         const next = {
             ...this.value,
             ...patch,
-            schemaVersion: 6,
+            schemaVersion: 7,
         };
         next.avatarScale = clamp(Number(next.avatarScale) || 1, 0.7, 1.35);
         next.clickThrough = Boolean(next.clickThrough);
@@ -49,8 +51,10 @@ class SettingsStore {
         next.mouseFollow = Boolean(next.mouseFollow);
         next.mouseFollowSpeed = clamp(Number(next.mouseFollowSpeed) || defaults.mouseFollowSpeed, 45, 180);
         next.mouseFollowDistance = clamp(Number(next.mouseFollowDistance) || defaults.mouseFollowDistance, 90, 260);
-        next.aiProvider = next.aiProvider === 'gemini' ? 'gemini' : 'ollama';
-        next.aiModel = sanitiseModelName(next.aiModel, next.aiProvider === 'gemini' ? 'gemini-2.5-flash' : defaults.aiModel);
+        next.aiProvider = 'vireonix';
+        next.aiModel = 'auto';
+        next.geminiBackupEnabled = Boolean(next.geminiBackupEnabled);
+        next.geminiModel = sanitiseModelName(next.geminiModel, defaults.geminiModel);
         next.personality = next.personality === 'playful' || next.personality === 'focused' ? next.personality : 'friendly';
         next.conversationHistoryEnabled = Boolean(next.conversationHistoryEnabled);
         next.longTermMemoryEnabled = Boolean(next.longTermMemoryEnabled);
@@ -83,8 +87,13 @@ class SettingsStore {
         // prior click-through preference must not make the new body-click controls
         // unreachable on the first updated launch.
         const persistedSchemaVersion = value.schemaVersion;
-        const isLegacyAvatarSettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3 && persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6;
-        const hasPreviousShortcutSemantics = persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6;
+        const isLegacyAvatarSettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3 && persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7;
+        const hasPreviousShortcutSemantics = persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7;
+        // An old Ollama selection becomes Vireonix automatically. A prior manual
+        // Gemini selection retains its model name, but does not enable paid-cloud
+        // fallback without the user's explicit new consent.
+        const legacyProvider = value.aiProvider;
+        const legacyGeminiModel = legacyProvider === 'gemini' ? value.aiModel : value.geminiModel;
         return {
             ...defaults,
             avatarKind: !isLegacyAvatarSettings && value.avatarKind === 'vrm' && typeof value.avatarPath === 'string' ? 'vrm' : 'observer',
@@ -94,8 +103,10 @@ class SettingsStore {
             mouseFollow: Boolean(value.mouseFollow),
             mouseFollowSpeed: clamp(Number(value.mouseFollowSpeed) || defaults.mouseFollowSpeed, 45, 180),
             mouseFollowDistance: clamp(Number(value.mouseFollowDistance) || defaults.mouseFollowDistance, 90, 260),
-            aiProvider: value.aiProvider === 'gemini' ? 'gemini' : 'ollama',
-            aiModel: sanitiseModelName(value.aiModel, value.aiProvider === 'gemini' ? 'gemini-2.5-flash' : defaults.aiModel),
+            aiProvider: 'vireonix',
+            aiModel: 'auto',
+            geminiBackupEnabled: persistedSchemaVersion === 7 && Boolean(value.geminiBackupEnabled),
+            geminiModel: sanitiseModelName(legacyGeminiModel, defaults.geminiModel),
             personality: value.personality === 'playful' || value.personality === 'focused' ? value.personality : 'friendly',
             conversationHistoryEnabled: value.conversationHistoryEnabled !== false,
             longTermMemoryEnabled: Boolean(value.longTermMemoryEnabled),
@@ -103,7 +114,7 @@ class SettingsStore {
             startWithWindows: Boolean(value.startWithWindows),
             lastBounds: value.lastBounds && isValidBounds(value.lastBounds) ? value.lastBounds : undefined,
             lastAvatarPosition: value.lastAvatarPosition && isValidAvatarPosition(value.lastAvatarPosition) ? value.lastAvatarPosition : undefined,
-            schemaVersion: 6,
+            schemaVersion: 7,
         };
     }
     write() {

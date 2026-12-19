@@ -113,6 +113,9 @@ button { font: inherit; }
   font-size: 11px;
 }
 .ai-settings-popover > label, .ai-settings-popover .gemini-key label { display: block; margin: 7px 0; }
+.ai-provider-note { margin: 7px 0; padding: 6px 7px; color: #65423b; background: #f9e9e3; border-radius: 7px; }
+.ai-provider-note strong, .ai-provider-note span { display: block; }
+.ai-provider-note span { margin-top: 2px; color: #86675f; font-size: 10px; }
 .ai-settings-popover input, .ai-settings-popover select { accent-color: #d98777; font: inherit; }
 .ai-settings-popover select, .ai-settings-popover input:not([type="checkbox"]):not([type="range"]) { width: 100%; margin-top: 3px; padding: 5px 6px; color: #50352f; background: #fffaf7; border: 1px solid #ead4cc; border-radius: 6px; outline-color: #d98777; }
 .gemini-key { display: grid; grid-template-columns: 1fr auto; gap: 5px; align-items: end; }

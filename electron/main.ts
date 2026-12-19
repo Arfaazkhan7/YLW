@@ -14,7 +14,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileS
 import { basename, extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createAnimationRegistry, inspectVrm, type AnimationRegistry } from './animation-registry';
-import { AiBrain, AiBrainError } from './ai/brain';
+import { CloudBrain as AiBrain, AiBrainError } from './ai/cloud-brain';
 import { AiSecretStore } from './ai/secret-store';
 import { SettingsStore } from './settings';
 import { CompanionWindow } from './window-manager';
@@ -230,6 +230,7 @@ function registerIpc(): void {
   ipcMain.handle('animations:list', () => animationRegistry.animations);
   ipcMain.handle('ai:get-status', () => aiBrain.getStatus());
   ipcMain.handle('ai:test-connection', () => aiBrain.testConnection());
+  ipcMain.handle('ai:test-gemini-backup', () => aiBrain.testGeminiBackup());
   ipcMain.handle('ai:set-gemini-key', (_event, value: unknown) => aiSecrets.setGeminiKey(value));
   ipcMain.handle('ai:clear-history', () => {
     aiBrain.clearConversationHistory();
@@ -279,8 +280,8 @@ function validateSettingsPatch(input: unknown): Record<string, unknown> {
   if (typeof value.mouseFollow === 'boolean') patch.mouseFollow = value.mouseFollow;
   if (typeof value.mouseFollowSpeed === 'number' && Number.isFinite(value.mouseFollowSpeed)) patch.mouseFollowSpeed = value.mouseFollowSpeed;
   if (typeof value.mouseFollowDistance === 'number' && Number.isFinite(value.mouseFollowDistance)) patch.mouseFollowDistance = value.mouseFollowDistance;
-  if (value.aiProvider === 'ollama' || value.aiProvider === 'gemini') patch.aiProvider = value.aiProvider;
-  if (typeof value.aiModel === 'string' && value.aiModel.length <= 120) patch.aiModel = value.aiModel;
+  if (typeof value.geminiBackupEnabled === 'boolean') patch.geminiBackupEnabled = value.geminiBackupEnabled;
+  if (typeof value.geminiModel === 'string' && value.geminiModel.length <= 120) patch.geminiModel = value.geminiModel;
   if (value.personality === 'friendly' || value.personality === 'playful' || value.personality === 'focused') patch.personality = value.personality;
   if (typeof value.conversationHistoryEnabled === 'boolean') patch.conversationHistoryEnabled = value.conversationHistoryEnabled;
   if (typeof value.longTermMemoryEnabled === 'boolean') patch.longTermMemoryEnabled = value.longTermMemoryEnabled;

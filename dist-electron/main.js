@@ -5,7 +5,7 @@ const node_fs_1 = require("node:fs");
 const node_path_1 = require("node:path");
 const node_url_1 = require("node:url");
 const animation_registry_1 = require("./animation-registry");
-const brain_1 = require("./ai/brain");
+const cloud_brain_1 = require("./ai/cloud-brain");
 const secret_store_1 = require("./ai/secret-store");
 const settings_1 = require("./settings");
 const window_manager_1 = require("./window-manager");
@@ -54,7 +54,7 @@ electron_1.app.on('second-instance', () => {
 electron_1.app.whenReady().then(() => {
     settings = new settings_1.SettingsStore();
     aiSecrets = new secret_store_1.AiSecretStore();
-    aiBrain = new brain_1.AiBrain(settings, aiSecrets);
+    aiBrain = new cloud_brain_1.CloudBrain(settings, aiSecrets);
     animationRegistry = (0, animation_registry_1.createAnimationRegistry)(bundledAnimationRoot());
     const observer = bundledAvatarPath();
     try {
@@ -223,6 +223,7 @@ function registerIpc() {
     electron_1.ipcMain.handle('animations:list', () => animationRegistry.animations);
     electron_1.ipcMain.handle('ai:get-status', () => aiBrain.getStatus());
     electron_1.ipcMain.handle('ai:test-connection', () => aiBrain.testConnection());
+    electron_1.ipcMain.handle('ai:test-gemini-backup', () => aiBrain.testGeminiBackup());
     electron_1.ipcMain.handle('ai:set-gemini-key', (_event, value) => aiSecrets.setGeminiKey(value));
     electron_1.ipcMain.handle('ai:clear-history', () => {
         aiBrain.clearConversationHistory();
@@ -241,7 +242,7 @@ function registerIpc() {
             });
         }
         catch (error) {
-            const message = error instanceof brain_1.AiBrainError ? error.message : 'YLW could not complete that reply.';
+            const message = error instanceof cloud_brain_1.AiBrainError ? error.message : 'YLW could not complete that reply.';
             throw new Error(message);
         }
     });
@@ -283,10 +284,10 @@ function validateSettingsPatch(input) {
         patch.mouseFollowSpeed = value.mouseFollowSpeed;
     if (typeof value.mouseFollowDistance === 'number' && Number.isFinite(value.mouseFollowDistance))
         patch.mouseFollowDistance = value.mouseFollowDistance;
-    if (value.aiProvider === 'ollama' || value.aiProvider === 'gemini')
-        patch.aiProvider = value.aiProvider;
-    if (typeof value.aiModel === 'string' && value.aiModel.length <= 120)
-        patch.aiModel = value.aiModel;
+    if (typeof value.geminiBackupEnabled === 'boolean')
+        patch.geminiBackupEnabled = value.geminiBackupEnabled;
+    if (typeof value.geminiModel === 'string' && value.geminiModel.length <= 120)
+        patch.geminiModel = value.geminiModel;
     if (value.personality === 'friendly' || value.personality === 'playful' || value.personality === 'focused')
         patch.personality = value.personality;
     if (typeof value.conversationHistoryEnabled === 'boolean')
