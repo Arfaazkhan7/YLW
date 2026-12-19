@@ -248,6 +248,9 @@ function validateSettingsPatch(input: unknown): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
   if (typeof value.clickThrough === 'boolean') patch.clickThrough = value.clickThrough;
   if (typeof value.autonomousWalking === 'boolean') patch.autonomousWalking = value.autonomousWalking;
+  if (typeof value.mouseFollow === 'boolean') patch.mouseFollow = value.mouseFollow;
+  if (typeof value.mouseFollowSpeed === 'number' && Number.isFinite(value.mouseFollowSpeed)) patch.mouseFollowSpeed = value.mouseFollowSpeed;
+  if (typeof value.mouseFollowDistance === 'number' && Number.isFinite(value.mouseFollowDistance)) patch.mouseFollowDistance = value.mouseFollowDistance;
   if (typeof value.avatarScale === 'number' && Number.isFinite(value.avatarScale)) patch.avatarScale = value.avatarScale;
   if (typeof value.startWithWindows === 'boolean') patch.startWithWindows = value.startWithWindows;
   return patch;
@@ -278,6 +281,7 @@ function updateSettings(patch: Record<string, unknown>) {
   const next = settings.update(patch);
   companion.setClickThrough(next.clickThrough);
   if (Object.prototype.hasOwnProperty.call(patch, 'autonomousWalking')) companion.setAutonomousWalking(next.autonomousWalking);
+  if (Object.prototype.hasOwnProperty.call(patch, 'mouseFollow')) companion.setMouseFollow(next.mouseFollow);
   if (process.platform === 'win32' && Object.prototype.hasOwnProperty.call(patch, 'startWithWindows')) {
     app.setLoginItemSettings({ openAtLogin: next.startWithWindows });
   }
@@ -349,6 +353,24 @@ function rebuildTrayMenu(): void {
     {
       label: 'Idle routine (stays in place)', type: 'checkbox', checked: current.autonomousWalking,
       click: () => updateSettings({ autonomousWalking: !settings.get().autonomousWalking }),
+    },
+    {
+      label: 'Follow mouse cursor', type: 'checkbox', checked: current.mouseFollow,
+      click: () => updateSettings({ mouseFollow: !settings.get().mouseFollow }),
+    },
+    {
+      label: 'Follow speed', submenu: [
+        { label: 'Slow', type: 'radio', checked: current.mouseFollowSpeed === 60, click: () => updateSettings({ mouseFollowSpeed: 60 }) },
+        { label: 'Normal', type: 'radio', checked: current.mouseFollowSpeed === 92, click: () => updateSettings({ mouseFollowSpeed: 92 }) },
+        { label: 'Fast', type: 'radio', checked: current.mouseFollowSpeed === 135, click: () => updateSettings({ mouseFollowSpeed: 135 }) },
+      ],
+    },
+    {
+      label: 'Follow distance', submenu: [
+        { label: 'Near', type: 'radio', checked: current.mouseFollowDistance === 110, click: () => updateSettings({ mouseFollowDistance: 110 }) },
+        { label: 'Normal', type: 'radio', checked: current.mouseFollowDistance === 155, click: () => updateSettings({ mouseFollowDistance: 155 }) },
+        { label: 'Far', type: 'radio', checked: current.mouseFollowDistance === 210, click: () => updateSettings({ mouseFollowDistance: 210 }) },
+      ],
     },
     {
       label: 'Character size', submenu: [

@@ -40,11 +40,14 @@ declare global {
   }
 
   interface YlwSettings {
-    schemaVersion: 4;
+    schemaVersion: 5;
     avatarKind: 'observer' | 'vrm';
     avatarPath?: string;
     clickThrough: boolean;
     autonomousWalking: boolean;
+    mouseFollow: boolean;
+    mouseFollowSpeed: number;
+    mouseFollowDistance: number;
     avatarScale: number;
     startWithWindows: boolean;
     lastBounds?: { x: number; y: number; width: number; height: number };
@@ -63,6 +66,8 @@ declare global {
   type WalkState = {
     phase: 'IDLE' | 'TURNING' | 'WALKING' | 'STOPPING';
     direction: WalkDirection | null;
+    /** Radians: 0 faces screen-down/viewer, +PI/2 faces screen-right. */
+    facingAngle?: number;
     sequence: number;
   };
 

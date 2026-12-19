@@ -57,7 +57,9 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
   const lookDownRef = useRef(lookDown);
   const showPalmControlsRef = useRef(showPalmControls);
   const onPalmPositionsRef = useRef(onPalmPositions);
-  walkStateRef.current = walkState;
+  if (walkState.phase !== walkStateRef.current.phase || walkState.sequence !== walkStateRef.current.sequence) {
+    walkStateRef.current = walkState;
+  }
   idleAnimationIdsRef.current = idleAnimationIds;
   animationIdsRef.current = animationIds;
   animationCommandRef.current = animationCommand;
@@ -69,7 +71,8 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
     host: THREE.Group;
     active: AnimatedAvatar | null;
     renderer: THREE.WebGLRenderer;
-    placeAvatar: () => void;
+    targetAvatarPosition: THREE.Vector3;
+    placeAvatar: (immediate?: boolean) => void;
   } | null>(null);
 
   useEffect(() => {
@@ -113,19 +116,21 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
 
     const host = new THREE.Group();
     scene.add(host);
-    const placeAvatar = () => {
+    const targetAvatarPosition = new THREE.Vector3();
+    const placeAvatar = (immediate = false) => {
       const active = runtime.active;
       if (!active) return;
       const { x, y } = avatarPositionRef.current;
-      active.root.position.set(
+      targetAvatarPosition.set(
         (x - renderedWidth / 2) * WORLD_UNITS_PER_PIXEL,
         camera.position.y + (renderedHeight / 2 - y) * WORLD_UNITS_PER_PIXEL,
         0,
       );
+      if (immediate) active.root.position.copy(targetAvatarPosition);
     };
     // The overlay and WebGL context remain persistent. Observer is moved by
     // this root transform rather than by moving the layered native window.
-    const runtime = { host, active: null as AnimatedAvatar | null, renderer, placeAvatar };
+    const runtime = { host, active: null as AnimatedAvatar | null, renderer, targetAvatarPosition, placeAvatar };
     stateRef.current = runtime;
 
     const resize = (force = false) => {
@@ -145,7 +150,7 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
       camera.bottom = -viewHeight / 2;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height, false);
-      placeAvatar();
+      placeAvatar(true);
     };
     const resizeObserver = new ResizeObserver(() => resize());
     resizeObserver.observe(element);
@@ -175,6 +180,10 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
       // its bounds are changing. Continue drawing so walking never produces
       // a blank companion window.
       if (active && !contextLost) {
+        // The main process publishes cursor-follow targets at a low rate.
+        // Interpolate them only here, in the one persistent RAF render loop,
+        // so screen movement remains smooth without moving BrowserWindow.
+        active.root.position.lerp(runtime.targetAvatarPosition, 1 - Math.exp(-delta * 15));
         active.update(now / 1000, delta);
         if (showPalmControlsRef.current) {
           const palms = active.getPalmNodes?.();
@@ -236,6 +245,20 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
   }, [walkState]);
 
   useEffect(() => {
+    // Curved mouse following can change heading up to the cursor polling
+    // rate. Deliver those updates straight to the persistent Three.js scene
+    // instead of requiring React to re-render the whole companion.
+    const applyWalkState = (next: WalkState) => {
+      walkStateRef.current = next;
+      const active = stateRef.current?.active;
+      if (active) active.root.userData.ylwWalkState = next;
+    };
+    const stop = window.ylw.onWalkState(applyWalkState);
+    void window.ylw.window.getWalkState().then(applyWalkState);
+    return stop;
+  }, []);
+
+  useEffect(() => {
     const command = animationCommand;
     const active = stateRef.current?.active;
     if (!command || !active) return;
@@ -276,7 +299,7 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
         state.host.add(avatar.root);
         state.active = avatar;
         avatar.root.scale.setScalar(scale);
-        state.placeAvatar();
+        state.placeAvatar(true);
         const command = animationCommandRef.current;
         if (command?.kind === 'play') void avatar.play?.(command.id, command.loop);
         else if (command?.kind === 'pause') avatar.pause?.();
@@ -357,7 +380,7 @@ async function loadObserverVrm(
   } => Boolean(entry.bone));
   // The stationary routine is cached up front. Other downloaded clips remain
   // lazy so the overlay stays light on integrated GPUs.
-  void player.preload([DEFAULT_IDLE_ANIMATION, ARMS_CROSSED_ANIMATION, SIT_DOWN_ANIMATION]);
+  void player.preload([DEFAULT_IDLE_ANIMATION, WALK_ANIMATION, ARMS_CROSSED_ANIMATION, SIT_DOWN_ANIMATION]);
   if (new URLSearchParams(window.location.search).get('animationTest') === '1') {
     const failures = await player.validateAll(animationIds);
     console.info(`[YLW] VRMA Observer compatibility test: ${animationIds.length - failures.length}/${animationIds.length} clips loaded.`);
@@ -382,13 +405,24 @@ async function loadObserverVrm(
     update: (_elapsed, delta) => {
       const walkState = turnRoot.userData.ylwWalkState as WalkState | undefined;
       const direction = walkState?.direction;
-      const yaw = direction === 'LEFT' ? -Math.PI / 2 : direction === 'RIGHT' ? Math.PI / 2 : 0;
+      // Screen-space angles map to Observer's calibrated forward axis: down
+      // (toward the viewer) is 0, right is +PI/2, up is PI, and left is
+      // -PI/2. Quaternion slerp always takes the shortest upright path.
+      const yaw = typeof walkState?.facingAngle === 'number'
+        ? walkState.facingAngle
+        : direction === 'LEFT' ? -Math.PI / 2 : direction === 'RIGHT' ? Math.PI / 2 : 0;
       targetFacing.copy(facing).multiply(new THREE.Quaternion().setFromAxisAngle(up, yaw));
-      turnRoot.quaternion.slerp(targetFacing, 1 - Math.exp(-delta * 9));
+      const remainingTurn = turnRoot.quaternion.angleTo(targetFacing);
+      // Quaternion slerp retains the shortest upright turn path. Cap the
+      // angular change so a delayed frame cannot make a fast cursor reversal
+      // look like an instant 180-degree body snap.
+      const easedTurn = 1 - Math.exp(-delta * 8);
+      const maxTurnRadians = 4.2 * delta;
+      const turnFraction = remainingTurn > 0.0001 ? Math.min(easedTurn, maxTurnRadians / remainingTurn) : 1;
+      turnRoot.quaternion.slerp(targetFacing, turnFraction);
 
       if (
         walkState?.phase === 'TURNING'
-        && direction
         && acknowledgedTurn !== walkState.sequence
         && turnRoot.quaternion.angleTo(targetFacing) < 0.012
       ) {

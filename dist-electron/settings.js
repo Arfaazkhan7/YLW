@@ -5,10 +5,13 @@ const electron_1 = require("electron");
 const node_fs_1 = require("node:fs");
 const node_path_1 = require("node:path");
 const defaults = {
-    schemaVersion: 4,
+    schemaVersion: 5,
     avatarKind: 'observer',
     clickThrough: false,
     autonomousWalking: true,
+    mouseFollow: false,
+    mouseFollowSpeed: 92,
+    mouseFollowDistance: 155,
     avatarScale: 1,
     startWithWindows: false,
 };
@@ -31,11 +34,14 @@ class SettingsStore {
         const next = {
             ...this.value,
             ...patch,
-            schemaVersion: 4,
+            schemaVersion: 5,
         };
         next.avatarScale = clamp(Number(next.avatarScale) || 1, 0.7, 1.35);
         next.clickThrough = Boolean(next.clickThrough);
         next.autonomousWalking = Boolean(next.autonomousWalking);
+        next.mouseFollow = Boolean(next.mouseFollow);
+        next.mouseFollowSpeed = clamp(Number(next.mouseFollowSpeed) || defaults.mouseFollowSpeed, 45, 180);
+        next.mouseFollowDistance = clamp(Number(next.mouseFollowDistance) || defaults.mouseFollowDistance, 90, 260);
         next.startWithWindows = Boolean(next.startWithWindows);
         next.avatarKind = next.avatarKind === 'vrm' && next.avatarPath ? 'vrm' : 'observer';
         if (next.avatarKind === 'observer')
@@ -65,19 +71,22 @@ class SettingsStore {
         // prior click-through preference must not make the new body-click controls
         // unreachable on the first updated launch.
         const persistedSchemaVersion = value.schemaVersion;
-        const isLegacyAvatarSettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3 && persistedSchemaVersion !== 4;
-        const hasPreviousShortcutSemantics = persistedSchemaVersion !== 4;
+        const isLegacyAvatarSettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3 && persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5;
+        const hasPreviousShortcutSemantics = persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5;
         return {
             ...defaults,
             avatarKind: !isLegacyAvatarSettings && value.avatarKind === 'vrm' && typeof value.avatarPath === 'string' ? 'vrm' : 'observer',
             avatarPath: !isLegacyAvatarSettings && typeof value.avatarPath === 'string' ? value.avatarPath : undefined,
             clickThrough: hasPreviousShortcutSemantics ? false : Boolean(value.clickThrough),
             autonomousWalking: Boolean(value.autonomousWalking),
+            mouseFollow: Boolean(value.mouseFollow),
+            mouseFollowSpeed: clamp(Number(value.mouseFollowSpeed) || defaults.mouseFollowSpeed, 45, 180),
+            mouseFollowDistance: clamp(Number(value.mouseFollowDistance) || defaults.mouseFollowDistance, 90, 260),
             avatarScale: clamp(Number(value.avatarScale) || 1, 0.7, 1.35),
             startWithWindows: Boolean(value.startWithWindows),
             lastBounds: value.lastBounds && isValidBounds(value.lastBounds) ? value.lastBounds : undefined,
             lastAvatarPosition: value.lastAvatarPosition && isValidAvatarPosition(value.lastAvatarPosition) ? value.lastAvatarPosition : undefined,
-            schemaVersion: 4,
+            schemaVersion: 5,
         };
     }
     write() {

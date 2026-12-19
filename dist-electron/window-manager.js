@@ -9,6 +9,9 @@ const WINDOW_HEIGHT = 485;
 const WALK_CYCLE_SECONDS = 1.167;
 const WALK_PIXELS_PER_CYCLE = 84;
 const WALK_PIXELS_PER_SECOND = WALK_PIXELS_PER_CYCLE / WALK_CYCLE_SECONDS;
+const MOUSE_FOLLOW_INTERVAL_MS = 50;
+const MOUSE_FOLLOW_RESTART_GAP = 52;
+const FOLLOW_STOP_DELAY_MS = 240;
 const AVATAR_HITBOX = { left: 145, right: 145, top: 165, bottom: 150 };
 const AVATAR_EDGE_MARGIN = 26;
 class CompanionWindow {
@@ -27,12 +30,18 @@ class CompanionWindow {
     persistTimer;
     visualTestTimer;
     interactionTimer;
+    mouseFollowTimer;
+    mouseFollowStopTimer;
+    mouseFollowPosition;
+    mouseFollowVelocity = { x: 0, y: 0 };
+    mouseFollowing = false;
+    previousMouseFollowStep = 0;
     clickThrough = false;
     dragging = false;
     interactionRegions = [];
     captureOutsideClicks = false;
     ignoringMouseEvents;
-    walkState = { phase: 'IDLE', direction: null, sequence: 0 };
+    walkState = { phase: 'IDLE', direction: null, facingAngle: 0, sequence: 0 };
     constructor(settings, onWalkState, onAvatarPosition) {
         this.settings = settings;
         this.onWalkState = onWalkState;
@@ -70,12 +79,15 @@ class CompanionWindow {
         this.window.loadURL(url);
         this.window.on('closed', () => {
             this.stopAutonomousWalking();
+            this.stopMouseFollow(true);
             if (this.persistTimer)
                 clearTimeout(this.persistTimer);
             if (this.visualTestTimer)
                 clearInterval(this.visualTestTimer);
             if (this.interactionTimer)
                 clearInterval(this.interactionTimer);
+            if (this.mouseFollowTimer)
+                clearInterval(this.mouseFollowTimer);
             this.persistTimer = undefined;
             this.interactionTimer = undefined;
             this.window = null;
@@ -86,6 +98,7 @@ class CompanionWindow {
         this.emitAvatarPosition();
         this.refreshMouseInteractivity();
         this.setAutonomousWalking(this.settings.get().autonomousWalking);
+        this.setMouseFollow(this.settings.get().mouseFollow);
         return this.window;
     }
     get() {
@@ -103,10 +116,15 @@ class CompanionWindow {
     confirmTurn(sequence) {
         if (this.walkState.phase !== 'TURNING'
             || this.walkState.sequence !== sequence
-            || !this.walkState.direction
-            || this.autoDestination === undefined
             || this.autoPaused
             || !this.window?.isVisible())
+            return;
+        if (this.mouseFollowing) {
+            this.emitWalkState('WALKING', null, true, this.walkState.facingAngle);
+            this.previousMouseFollowStep = Date.now();
+            return;
+        }
+        if (!this.walkState.direction || this.autoDestination === undefined)
             return;
         // Movement only begins after the renderer has reported that the full-body
         // root turn has reached its destination-facing quaternion.
@@ -140,11 +158,28 @@ class CompanionWindow {
         void enabled;
         this.stopAutonomousWalking();
     }
+    setMouseFollow(enabled) {
+        if (!enabled) {
+            this.stopMouseFollow();
+            if (this.mouseFollowTimer)
+                clearInterval(this.mouseFollowTimer);
+            this.mouseFollowTimer = undefined;
+            return;
+        }
+        if (this.mouseFollowTimer)
+            return;
+        // Coordinates only: this is a low-frequency cursor poll, never a screen
+        // capture or global input hook.
+        this.mouseFollowTimer = setInterval(() => this.advanceMouseFollow(), MOUSE_FOLLOW_INTERVAL_MS);
+        this.advanceMouseFollow();
+    }
     setAutonomousPaused(paused) {
         if (this.autoPaused === paused)
             return;
         this.autoPaused = paused;
         this.stopAutonomousWalking();
+        if (paused)
+            this.stopMouseFollow();
         this.refreshMouseInteractivity();
     }
     resetPosition() {
@@ -211,6 +246,8 @@ class CompanionWindow {
     setDragging(active) {
         this.dragging = active;
         this.setAutonomousPaused(active);
+        if (active)
+            this.stopMouseFollow();
         this.refreshMouseInteractivity();
     }
     setInteractionRegions(regions) {
@@ -256,6 +293,12 @@ class CompanionWindow {
         this.emitAvatarPosition();
         if (persist)
             this.schedulePersistBounds();
+    }
+    clampAvatarPositionContinuous(x, y, bounds) {
+        return {
+            x: Math.max(bounds.x + AVATAR_HITBOX.left + AVATAR_EDGE_MARGIN, Math.min(x, bounds.x + bounds.width - AVATAR_HITBOX.right - AVATAR_EDGE_MARGIN)),
+            y: Math.max(bounds.y + AVATAR_HITBOX.top + AVATAR_EDGE_MARGIN, Math.min(y, bounds.y + bounds.height - AVATAR_HITBOX.bottom - AVATAR_EDGE_MARGIN)),
+        };
     }
     clampAvatarPosition(x, y, bounds) {
         return {
@@ -314,6 +357,119 @@ class CompanionWindow {
         if (arrived)
             this.finishAutonomousWalk();
     }
+    advanceMouseFollow() {
+        const settings = this.settings.get();
+        if (!settings.mouseFollow || !this.window || this.window.isDestroyed() || !this.window.isVisible() || this.autoPaused || this.dragging) {
+            this.stopMouseFollow();
+            return;
+        }
+        const cursor = electron_1.screen.getCursorScreenPoint();
+        const cursorDisplay = electron_1.screen.getDisplayNearestPoint(cursor);
+        if (cursorDisplay.workArea.x !== this.overlayBounds.x || cursorDisplay.workArea.y !== this.overlayBounds.y
+            || cursorDisplay.workArea.width !== this.overlayBounds.width || cursorDisplay.workArea.height !== this.overlayBounds.height) {
+            // The native overlay moves only when the active display changes; every
+            // normal follow step stays entirely in the persistent overlay scene.
+            this.useDisplay(cursorDisplay);
+            this.mouseFollowPosition = { ...this.avatarPosition };
+        }
+        const current = this.mouseFollowPosition ?? { ...this.avatarPosition };
+        const dx = cursor.x - current.x;
+        const dy = cursor.y - current.y;
+        const cursorDistance = Math.hypot(dx, dy);
+        const stopRadius = settings.mouseFollowDistance;
+        const restartRadius = stopRadius + MOUSE_FOLLOW_RESTART_GAP;
+        if (!this.mouseFollowing && cursorDistance <= restartRadius)
+            return;
+        if (this.mouseFollowing && cursorDistance <= stopRadius) {
+            this.stopMouseFollow();
+            return;
+        }
+        if (cursorDistance < 0.001)
+            return;
+        const heading = Math.atan2(dx, dy);
+        const target = this.clampAvatarPositionContinuous(cursor.x - (dx / cursorDistance) * stopRadius, cursor.y - (dy / cursorDistance) * stopRadius, this.overlayBounds);
+        this.mouseFollowing = true;
+        if (this.mouseFollowStopTimer)
+            clearTimeout(this.mouseFollowStopTimer);
+        this.mouseFollowStopTimer = undefined;
+        if (this.walkState.phase !== 'WALKING' && this.walkState.phase !== 'TURNING') {
+            this.mouseFollowPosition = current;
+            this.emitWalkState('TURNING', null, false, heading);
+            return;
+        }
+        if (this.walkState.phase === 'TURNING') {
+            // A significant cursor turn starts a fresh, shortest-path body turn.
+            if (angularDistance(this.walkState.facingAngle ?? 0, heading) > 0.11)
+                this.emitWalkState('TURNING', null, false, heading);
+            return;
+        }
+        const now = Date.now();
+        const elapsed = Math.min(0.09, Math.max(0.001, (now - this.previousMouseFollowStep) / 1000));
+        this.previousMouseFollowStep = now;
+        const toTargetX = target.x - current.x;
+        const toTargetY = target.y - current.y;
+        const targetDistance = Math.hypot(toTargetX, toTargetY);
+        if (targetDistance < 0.5)
+            return;
+        // Move toward a velocity rather than stepping directly to the latest
+        // cursor target. This gives gradual acceleration, braking and curved
+        // steering while global cursor coordinates stay low-cost to poll.
+        const braking = settings.mouseFollowSpeed * 5.5;
+        const desiredSpeed = Math.min(settings.mouseFollowSpeed, Math.sqrt(2 * braking * targetDistance));
+        const desiredVelocity = {
+            x: (toTargetX / targetDistance) * desiredSpeed,
+            y: (toTargetY / targetDistance) * desiredSpeed,
+        };
+        const velocityDeltaX = desiredVelocity.x - this.mouseFollowVelocity.x;
+        const velocityDeltaY = desiredVelocity.y - this.mouseFollowVelocity.y;
+        const velocityDeltaLength = Math.hypot(velocityDeltaX, velocityDeltaY);
+        const currentSpeed = Math.hypot(this.mouseFollowVelocity.x, this.mouseFollowVelocity.y);
+        const reversing = currentSpeed > 0.1
+            && this.mouseFollowVelocity.x * desiredVelocity.x + this.mouseFollowVelocity.y * desiredVelocity.y < 0;
+        const acceleration = settings.mouseFollowSpeed * (reversing ? 9 : 4.5);
+        const maxVelocityChange = acceleration * elapsed;
+        if (velocityDeltaLength > maxVelocityChange && velocityDeltaLength > 0) {
+            this.mouseFollowVelocity.x += (velocityDeltaX / velocityDeltaLength) * maxVelocityChange;
+            this.mouseFollowVelocity.y += (velocityDeltaY / velocityDeltaLength) * maxVelocityChange;
+        }
+        else {
+            this.mouseFollowVelocity = desiredVelocity;
+        }
+        const stepX = this.mouseFollowVelocity.x * elapsed;
+        const stepY = this.mouseFollowVelocity.y * elapsed;
+        const stepLength = Math.hypot(stepX, stepY);
+        const scale = stepLength > targetDistance ? targetDistance / stepLength : 1;
+        const next = this.clampAvatarPositionContinuous(current.x + stepX * scale, current.y + stepY * scale, this.overlayBounds);
+        this.mouseFollowPosition = next;
+        this.setAvatarPosition(next.x, next.y, false);
+        if (angularDistance(this.walkState.facingAngle ?? 0, heading) > 0.018)
+            this.emitWalkState('WALKING', null, true, heading);
+    }
+    stopMouseFollow(immediate = false) {
+        this.mouseFollowing = false;
+        this.mouseFollowPosition = undefined;
+        this.mouseFollowVelocity = { x: 0, y: 0 };
+        this.previousMouseFollowStep = 0;
+        if (!immediate && this.walkState.phase === 'STOPPING')
+            return;
+        if (this.mouseFollowStopTimer)
+            clearTimeout(this.mouseFollowStopTimer);
+        this.mouseFollowStopTimer = undefined;
+        if (this.walkState.phase === 'IDLE')
+            return;
+        if (immediate || this.autoPaused || !this.window?.isVisible()) {
+            this.emitWalkState('IDLE', null, false, this.walkState.facingAngle);
+            return;
+        }
+        this.emitWalkState('STOPPING', null, false, this.walkState.facingAngle);
+        this.mouseFollowStopTimer = setTimeout(() => {
+            this.mouseFollowStopTimer = undefined;
+            if (!this.mouseFollowing) {
+                this.emitWalkState('IDLE', null, false, this.walkState.facingAngle);
+                this.persistBounds();
+            }
+        }, FOLLOW_STOP_DELAY_MS);
+    }
     finishAutonomousWalk() {
         if (this.autoTimer)
             clearInterval(this.autoTimer);
@@ -341,13 +497,14 @@ class CompanionWindow {
         this.autoDestination = undefined;
         this.previousAutoStep = 0;
         this.autoPositionX = 0;
-        if (this.walkState.phase !== 'IDLE')
-            this.emitWalkState('IDLE', null);
+        if (this.walkState.phase !== 'IDLE' && !this.mouseFollowing)
+            this.emitWalkState('IDLE', null, false, this.walkState.facingAngle);
     }
-    emitWalkState(phase, direction, keepSequence = false) {
+    emitWalkState(phase, direction, keepSequence = false, facingAngle) {
         this.walkState = {
             phase,
             direction,
+            facingAngle: Number.isFinite(facingAngle) ? facingAngle : this.walkState.facingAngle,
             sequence: keepSequence ? this.walkState.sequence : this.walkState.sequence + 1,
         };
         this.onWalkState(this.getWalkState());
@@ -368,3 +525,6 @@ class CompanionWindow {
     }
 }
 exports.CompanionWindow = CompanionWindow;
+function angularDistance(a, b) {
+    return Math.abs(Math.atan2(Math.sin(b - a), Math.cos(b - a)));
+}

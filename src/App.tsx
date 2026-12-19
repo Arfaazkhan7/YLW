@@ -51,6 +51,9 @@ export default function App() {
   const palmChatRef = useRef<HTMLButtonElement>(null);
   const palmOptionsRef = useRef<HTMLButtonElement>(null);
   const lastPalmPositions = useRef<PalmScreenPositions | null>(null);
+  const avatarPositionRef = useRef<AvatarOverlayPosition>({ x: 180, y: 262 });
+  const avatarPositionRenderTimer = useRef<number | undefined>();
+  const liveWalkStateRef = useRef<WalkState>({ phase: 'IDLE', direction: null, sequence: 0 });
 
   const refreshSettings = useCallback(() => {
     void window.ylw.settings.get().then(setSettings);
@@ -61,6 +64,32 @@ export default function App() {
     clearMessage.current = window.setTimeout(() => setMessage(''), 2600);
   }, []);
   const avatarError = useCallback((error: string) => say(error), [say]);
+  // AvatarStage consumes every position update directly through a ref. The
+  // surrounding React UI only needs a less frequent snapshot for popovers,
+  // speech and chat placement, so following the cursor cannot cause a React
+  // render for each movement sample.
+  const queueAvatarPositionForUi = useCallback((position: AvatarOverlayPosition, immediate = false) => {
+    avatarPositionRef.current = position;
+    if (immediate) {
+      window.clearTimeout(avatarPositionRenderTimer.current);
+      avatarPositionRenderTimer.current = undefined;
+      setAvatarPosition(position);
+      return;
+    }
+    if (avatarPositionRenderTimer.current !== undefined) return;
+    avatarPositionRenderTimer.current = window.setTimeout(() => {
+      avatarPositionRenderTimer.current = undefined;
+      setAvatarPosition(avatarPositionRef.current);
+    }, 120);
+  }, []);
+  const queueWalkStateForUi = useCallback((next: WalkState) => {
+    const previous = liveWalkStateRef.current;
+    liveWalkStateRef.current = next;
+    // Heading can update many times per second during a curved walk. The
+    // stage receives it through its own direct subscription; the surrounding
+    // React UI only needs phase/sequence changes for interaction guards.
+    if (previous.phase !== next.phase || previous.sequence !== next.sequence) setWalkState(next);
+  }, []);
   const issueAnimation = useCallback((kind: AvatarAnimationCommand['kind'], id?: string, loop = false) => {
     setAnimationCommand((previous) => kind === 'play' && id
       ? { token: (previous?.token ?? 0) + 1, kind, id, loop }
@@ -103,10 +132,13 @@ export default function App() {
       setSettingsOpen(false);
       setAnimationPanelOpen(true);
     });
-    const stopWalkState = window.ylw.onWalkState(setWalkState);
-    const stopAvatarPosition = window.ylw.onAvatarPosition(setAvatarPosition);
-    void window.ylw.window.getWalkState().then(setWalkState);
-    void window.ylw.window.getAvatarPosition().then(setAvatarPosition);
+    const stopWalkState = window.ylw.onWalkState(queueWalkStateForUi);
+    const stopAvatarPosition = window.ylw.onAvatarPosition(queueAvatarPositionForUi);
+    void window.ylw.window.getWalkState().then((state) => {
+      liveWalkStateRef.current = state;
+      setWalkState(state);
+    });
+    void window.ylw.window.getAvatarPosition().then((position) => queueAvatarPositionForUi(position, true));
     return () => {
       stopSettings();
       stopAvatar();
@@ -118,13 +150,14 @@ export default function App() {
       window.clearTimeout(clearMessage.current);
       window.clearTimeout(clickTimer.current);
       window.clearTimeout(previewFallbackTimer.current);
+      window.clearTimeout(avatarPositionRenderTimer.current);
     };
-  }, [issueAnimation, refreshSettings, say, visualTest]);
+  }, [issueAnimation, queueAvatarPositionForUi, queueWalkStateForUi, refreshSettings, say, visualTest]);
 
   useEffect(() => {
-    window.ylw.window.setInteractionPaused(settingsOpen || animationPanelOpen);
+    window.ylw.window.setInteractionPaused(settingsOpen || animationPanelOpen || chatOpen || palmMenuOpen);
     return () => window.ylw.window.setInteractionPaused(false);
-  }, [animationPanelOpen, settingsOpen]);
+  }, [animationPanelOpen, chatOpen, palmMenuOpen, settingsOpen]);
 
   useEffect(() => {
     window.ylw.window.captureOutsideClicks(palmMenuOpen);
@@ -161,6 +194,7 @@ export default function App() {
   // uses only downloaded VRMA clips: idle, held crossed arms, then sit-down.
   useEffect(() => {
     const blocked = !settings?.autonomousWalking
+      || settings.mouseFollow
       || !animations.length
       || settingsOpen
       || animationPanelOpen
@@ -183,7 +217,7 @@ export default function App() {
       : step.holdMs;
     const timer = window.setTimeout(() => setRoutineStep(step.next), holdMs);
     return () => window.clearTimeout(timer);
-  }, [animationDurationMs, animationPanelOpen, animations.length, chatOpen, issueAnimation, palmMenuOpen, routinePauseUntil, routineStep, settings?.autonomousWalking, settingsOpen, visualTest, walkState.phase]);
+  }, [animationDurationMs, animationPanelOpen, animations.length, chatOpen, issueAnimation, palmMenuOpen, routinePauseUntil, routineStep, settings?.autonomousWalking, settings?.mouseFollow, settingsOpen, visualTest, walkState.phase]);
 
   useEffect(() => {
     if (visualTest !== 'stationary-walk' || !animations.length) return;
@@ -296,7 +330,7 @@ export default function App() {
     setDragEnabled(false);
   };
 
-  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'avatarScale' | 'startWithWindows'>>) => {
+  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'avatarScale' | 'startWithWindows'>>) => {
     void window.ylw.settings.update(patch).then(setSettings);
   };
   const previewAnimation = (animation: YlwAnimationAsset) => {
@@ -406,6 +440,9 @@ export default function App() {
           <div className="settings-heading"><span>YLW options</span><button aria-label="Close options" onClick={() => setSettingsOpen(false)}>×</button></div>
           <label><input type="checkbox" checked={settings.clickThrough} onChange={(event) => updateSettings({ clickThrough: event.target.checked })} /> Click-through</label>
           <label><input type="checkbox" checked={settings.autonomousWalking} onChange={(event) => updateSettings({ autonomousWalking: event.target.checked })} /> Idle routine</label>
+          <label><input type="checkbox" checked={settings.mouseFollow} onChange={(event) => updateSettings({ mouseFollow: event.target.checked })} /> Follow mouse cursor</label>
+          <label className="follow-range">Walk speed <input type="range" min="45" max="180" step="5" value={settings.mouseFollowSpeed} onChange={(event) => updateSettings({ mouseFollowSpeed: Number(event.target.value) })} /><span>{settings.mouseFollowSpeed}</span></label>
+          <label className="follow-range">Follow distance <input type="range" min="90" max="260" step="5" value={settings.mouseFollowDistance} onChange={(event) => updateSettings({ mouseFollowDistance: Number(event.target.value) })} /><span>{settings.mouseFollowDistance}</span></label>
           <label><input type="checkbox" checked={settings.startWithWindows} onChange={(event) => updateSettings({ startWithWindows: event.target.checked })} /> Start with Windows</label>
           <div className="settings-row">
             <button onClick={() => { setSettingsOpen(false); setAnimationPanelOpen(true); }}>Animations</button>
