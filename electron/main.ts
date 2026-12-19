@@ -22,6 +22,8 @@ import { RestrictedFilesystemPolicy } from './local/filesystem-policy';
 import { isTrustedIpcSender } from './local/ipc-guard';
 import { LocalSkills } from './tasks/local-skills';
 import { WorkflowEngine } from './tasks/workflow-engine';
+import { SpatialCoordinateEngine } from './spatial/coordinate-engine';
+import { LocalInteractionController } from './spatial/interaction-controller';
 import { SettingsStore } from './settings';
 import { CompanionWindow } from './window-manager';
 
@@ -37,6 +39,8 @@ let localRouter: LocalIntentRouter;
 let securityEngine: SecurityEngine;
 let filesystemPolicy: RestrictedFilesystemPolicy;
 let workflowEngine: WorkflowEngine;
+let spatial: SpatialCoordinateEngine;
+let interactionController: LocalInteractionController;
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
@@ -84,6 +88,8 @@ app.whenReady().then(() => {
   securityEngine = new SecurityEngine();
   filesystemPolicy = new RestrictedFilesystemPolicy();
   workflowEngine = new WorkflowEngine(securityEngine, new LocalSkills(filesystemPolicy), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
+  spatial = new SpatialCoordinateEngine();
+  interactionController = new LocalInteractionController(spatial, (state) => companion?.get()?.webContents.send('spatial:state', state));
   animationRegistry = createAnimationRegistry(bundledAnimationRoot());
   const observer = bundledAvatarPath();
   try {
@@ -303,6 +309,8 @@ function registerIpc(): void {
   ipcMain.handle('task:execute', (event, id: unknown, confirmed: unknown) => { assertTrustedSender(event); return workflowEngine.execute(id, confirmed === true); });
   ipcMain.on('task:cancel', (event, id: unknown) => { if (isTrustedSender(event)) workflowEngine.cancel(id); });
   ipcMain.handle('task:get', (event, id: unknown) => { assertTrustedSender(event); return workflowEngine.get(id) ?? null; });
+  ipcMain.handle('spatial:displays', (event) => { assertTrustedSender(event); return spatial.displays(); });
+  ipcMain.handle('spatial:cancel', (event) => { assertTrustedSender(event); return interactionController.cancel('Local interaction cancelled.'); });
   ipcMain.on('avatar:ready', () => {
     const window = companion.get();
     if (window) window.webContents.send('companion:walk-state', companion.getWalkState());
@@ -346,6 +354,14 @@ function validateSettingsPatch(input: unknown): Record<string, unknown> {
   if (Array.isArray(value.allowedDirectories) && value.allowedDirectories.every((entry) => typeof entry === 'string')) patch.allowedDirectories = value.allowedDirectories.slice(0, 12);
   if (typeof value.localActivityHistoryEnabled === 'boolean') patch.localActivityHistoryEnabled = value.localActivityHistoryEnabled;
   if (value.confirmationPreference === 'always' || value.confirmationPreference === 'summary') patch.confirmationPreference = value.confirmationPreference;
+  if (typeof value.speechEnabled === 'boolean') patch.speechEnabled = value.speechEnabled;
+  if (typeof value.speechVoiceUri === 'string' && value.speechVoiceUri.length <= 300) patch.speechVoiceUri = value.speechVoiceUri;
+  if (typeof value.speechRate === 'number' && Number.isFinite(value.speechRate)) patch.speechRate = value.speechRate;
+  if (typeof value.speechVolume === 'number' && Number.isFinite(value.speechVolume)) patch.speechVolume = value.speechVolume;
+  if (typeof value.speechMuted === 'boolean') patch.speechMuted = value.speechMuted;
+  if (typeof value.autonomousBehaviourEnabled === 'boolean') patch.autonomousBehaviourEnabled = value.autonomousBehaviourEnabled;
+  if (typeof value.quietMode === 'boolean') patch.quietMode = value.quietMode;
+  if (value.humourFrequency === 'low' || value.humourFrequency === 'normal' || value.humourFrequency === 'high') patch.humourFrequency = value.humourFrequency;
   if (typeof value.avatarScale === 'number' && Number.isFinite(value.avatarScale)) patch.avatarScale = value.avatarScale;
   if (typeof value.startWithWindows === 'boolean') patch.startWithWindows = value.startWithWindows;
   return patch;

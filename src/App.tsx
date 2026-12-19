@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { AvatarStage, type AvatarAnimationCommand, type PalmScreenPositions } from './avatar/AvatarStage';
+import { LocalSpeechController } from './voice/LocalSpeechController';
 
 type RoutineStep = 'idle' | 'arms-crossed' | 'sit-down';
 type ChatMessage = { id: string; role: 'user' | 'assistant'; text: string; response?: YlwAiResponse };
@@ -37,6 +38,7 @@ export default function App() {
   const [aiStatus, setAiStatus] = useState<YlwAiStatus | null>(null);
   const [aiNotice, setAiNotice] = useState('');
   const [geminiKey, setGeminiKey] = useState('');
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [routineStep, setRoutineStep] = useState<RoutineStep>('idle');
   const [routinePauseUntil, setRoutinePauseUntil] = useState(0);
   const visualTest = useMemo(() => new URLSearchParams(window.location.search).get('visualTest'), []);
@@ -66,6 +68,9 @@ export default function App() {
   const avatarPositionRenderTimer = useRef<number | undefined>();
   const liveWalkStateRef = useRef<WalkState>({ phase: 'IDLE', direction: null, sequence: 0 });
   const activeChatRequest = useRef<string | null>(null);
+  const speechRef = useRef<LocalSpeechController | null>(null);
+
+  if (!speechRef.current) speechRef.current = new LocalSpeechController(() => ({ enabled: settings?.speechEnabled ?? false, muted: settings?.speechMuted ?? true, rate: settings?.speechRate ?? 1, volume: settings?.speechVolume ?? 0.85, voiceUri: settings?.speechVoiceUri }));
 
   const refreshSettings = useCallback(() => {
     void window.ylw.settings.get().then(setSettings);
@@ -180,6 +185,13 @@ export default function App() {
       window.clearTimeout(avatarPositionRenderTimer.current);
     };
   }, [issueAnimation, queueAvatarPositionForUi, queueWalkStateForUi, refreshAiStatus, refreshSettings, say, visualTest]);
+
+  useEffect(() => {
+    if (typeof speechSynthesis === 'undefined') return;
+    const refreshVoices = () => setVoices(speechSynthesis.getVoices());
+    refreshVoices(); speechSynthesis.addEventListener('voiceschanged', refreshVoices);
+    return () => speechSynthesis.removeEventListener('voiceschanged', refreshVoices);
+  }, []);
 
   useEffect(() => {
     window.ylw.window.setInteractionPaused(settingsOpen || animationPanelOpen || chatOpen || palmMenuOpen || aiSettingsOpen || privacyDashboardOpen);
@@ -361,7 +373,7 @@ export default function App() {
     setDragEnabled(false);
   };
 
-  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'avatarScale' | 'startWithWindows'>>) => {
+  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'avatarScale' | 'startWithWindows'>>) => {
     void window.ylw.settings.update(patch).then(setSettings);
   };
   const sendChat = () => {
@@ -383,6 +395,7 @@ export default function App() {
       setChatMessages((previous) => previous.map((message) => message.id === id
         ? { ...message, text: message.text || response.reply, response }
         : message));
+      if (response.reply && !settings?.quietMode) speechRef.current?.speak(response.reply, response.intent === 'joke' ? 1 : 0);
       setChatBusy(false);
       activeChatRequest.current = null;
     }).catch((error: unknown) => {
@@ -573,6 +586,11 @@ export default function App() {
           </label>
           <label><input type="checkbox" checked={settings.conversationHistoryEnabled} onChange={(event) => updateSettings({ conversationHistoryEnabled: event.target.checked })} /> Short conversation context</label>
           <label><input type="checkbox" checked={settings.longTermMemoryEnabled} onChange={(event) => updateSettings({ longTermMemoryEnabled: event.target.checked })} /> Local long-term memory</label>
+          <label><input type="checkbox" checked={settings.speechEnabled} onChange={(event) => updateSettings({ speechEnabled: event.target.checked })} /> Speak replies locally</label>
+          <label>Voice <select value={settings.speechVoiceUri ?? ''} onChange={(event) => updateSettings({ speechVoiceUri: event.target.value || undefined })}><option value="">System default</option>{voices.map((voice) => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name} ({voice.lang})</option>)}</select></label>
+          <label className="follow-range">Speech speed <input type="range" min="0.7" max="1.4" step="0.1" value={settings.speechRate} onChange={(event) => updateSettings({ speechRate: Number(event.target.value) })} /><span>{settings.speechRate.toFixed(1)}</span></label>
+          <label className="follow-range">Speech volume <input type="range" min="0" max="1" step="0.05" value={settings.speechVolume} onChange={(event) => updateSettings({ speechVolume: Number(event.target.value) })} /><span>{Math.round(settings.speechVolume * 100)}</span></label>
+          <div className="ai-settings-actions"><button onClick={() => updateSettings({ speechMuted: !settings.speechMuted })}>{settings.speechMuted ? 'Unmute speech' : 'Mute speech'}</button><button onClick={() => speechRef.current?.stop()}>Stop speaking</button></div>
           <label><input type="checkbox" checked={settings.geminiBackupEnabled} onChange={(event) => updateSettings({ geminiBackupEnabled: event.target.checked })} /> Enable Gemini backup after Vireonix fails</label>
           <label>Gemini backup model <input value={settings.geminiModel} maxLength={120} onChange={(event) => updateSettings({ geminiModel: event.target.value })} placeholder="gemini-2.5-flash" /></label>
           <div className="gemini-key">
@@ -594,6 +612,9 @@ export default function App() {
           <label><input type="checkbox" checked={settings.screenCaptureEnabled} onChange={(event) => updateSettings({ screenCaptureEnabled: event.target.checked })} /> Screen capture (not implemented)</label>
           <label><input type="checkbox" checked={settings.microphoneAccessEnabled} onChange={(event) => updateSettings({ microphoneAccessEnabled: event.target.checked })} /> Microphone access (not implemented)</label>
           <label><input type="checkbox" checked={settings.localActivityHistoryEnabled} onChange={(event) => updateSettings({ localActivityHistoryEnabled: event.target.checked })} /> Keep redacted local activity history</label>
+          <label><input type="checkbox" checked={settings.autonomousBehaviourEnabled} onChange={(event) => updateSettings({ autonomousBehaviourEnabled: event.target.checked })} /> Autonomous companion behaviour</label>
+          <label><input type="checkbox" checked={settings.quietMode} onChange={(event) => { updateSettings({ quietMode: event.target.checked }); if (event.target.checked) speechRef.current?.stop(); }} /> Quiet mode</label>
+          <label>Humour frequency <select value={settings.humourFrequency} onChange={(event) => updateSettings({ humourFrequency: event.target.value as YlwSettings['humourFrequency'] })}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
           <label>Confirmation preference <select value={settings.confirmationPreference} onChange={(event) => updateSettings({ confirmationPreference: event.target.value as YlwSettings['confirmationPreference'] })}><option value="always">Confirm every protected action</option><option value="summary">Show a task summary before confirmation</option></select></label>
           <div className="allowed-directories"><strong>Approved directories</strong>{settings.allowedDirectories.length ? settings.allowedDirectories.map((directory, index) => <div key={directory}><span>{directory}</span><button onClick={() => updateSettings({ allowedDirectories: settings.allowedDirectories.filter((_, current) => current !== index) })}>Remove</button></div>) : <em>None selected</em>}<button onClick={addAllowedDirectory}>Add directory</button></div>
           <div className="privacy-actions"><button className="emergency-stop" onClick={emergencyStop}>Emergency stop</button><button onClick={() => { void window.ylw.local.clearEmergencyStop(); say('Emergency stop cleared.'); }}>Clear stop</button></div>

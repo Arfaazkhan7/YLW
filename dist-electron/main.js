@@ -13,6 +13,8 @@ const filesystem_policy_1 = require("./local/filesystem-policy");
 const ipc_guard_1 = require("./local/ipc-guard");
 const local_skills_1 = require("./tasks/local-skills");
 const workflow_engine_1 = require("./tasks/workflow-engine");
+const coordinate_engine_1 = require("./spatial/coordinate-engine");
+const interaction_controller_1 = require("./spatial/interaction-controller");
 const settings_1 = require("./settings");
 const window_manager_1 = require("./window-manager");
 let settings;
@@ -27,6 +29,8 @@ let localRouter;
 let securityEngine;
 let filesystemPolicy;
 let workflowEngine;
+let spatial;
+let interactionController;
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
 // Three.js loads the VRM with fetch/XHR, so this scheme must be declared before
@@ -69,6 +73,8 @@ electron_1.app.whenReady().then(() => {
     securityEngine = new security_engine_1.SecurityEngine();
     filesystemPolicy = new filesystem_policy_1.RestrictedFilesystemPolicy();
     workflowEngine = new workflow_engine_1.WorkflowEngine(securityEngine, new local_skills_1.LocalSkills(filesystemPolicy), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
+    spatial = new coordinate_engine_1.SpatialCoordinateEngine();
+    interactionController = new interaction_controller_1.LocalInteractionController(spatial, (state) => companion?.get()?.webContents.send('spatial:state', state));
     animationRegistry = (0, animation_registry_1.createAnimationRegistry)(bundledAnimationRoot());
     const observer = bundledAvatarPath();
     try {
@@ -302,6 +308,8 @@ function registerIpc() {
     electron_1.ipcMain.on('task:cancel', (event, id) => { if (isTrustedSender(event))
         workflowEngine.cancel(id); });
     electron_1.ipcMain.handle('task:get', (event, id) => { assertTrustedSender(event); return workflowEngine.get(id) ?? null; });
+    electron_1.ipcMain.handle('spatial:displays', (event) => { assertTrustedSender(event); return spatial.displays(); });
+    electron_1.ipcMain.handle('spatial:cancel', (event) => { assertTrustedSender(event); return interactionController.cancel('Local interaction cancelled.'); });
     electron_1.ipcMain.on('avatar:ready', () => {
         const window = companion.get();
         if (window)
@@ -367,6 +375,22 @@ function validateSettingsPatch(input) {
         patch.localActivityHistoryEnabled = value.localActivityHistoryEnabled;
     if (value.confirmationPreference === 'always' || value.confirmationPreference === 'summary')
         patch.confirmationPreference = value.confirmationPreference;
+    if (typeof value.speechEnabled === 'boolean')
+        patch.speechEnabled = value.speechEnabled;
+    if (typeof value.speechVoiceUri === 'string' && value.speechVoiceUri.length <= 300)
+        patch.speechVoiceUri = value.speechVoiceUri;
+    if (typeof value.speechRate === 'number' && Number.isFinite(value.speechRate))
+        patch.speechRate = value.speechRate;
+    if (typeof value.speechVolume === 'number' && Number.isFinite(value.speechVolume))
+        patch.speechVolume = value.speechVolume;
+    if (typeof value.speechMuted === 'boolean')
+        patch.speechMuted = value.speechMuted;
+    if (typeof value.autonomousBehaviourEnabled === 'boolean')
+        patch.autonomousBehaviourEnabled = value.autonomousBehaviourEnabled;
+    if (typeof value.quietMode === 'boolean')
+        patch.quietMode = value.quietMode;
+    if (value.humourFrequency === 'low' || value.humourFrequency === 'normal' || value.humourFrequency === 'high')
+        patch.humourFrequency = value.humourFrequency;
     if (typeof value.avatarScale === 'number' && Number.isFinite(value.avatarScale))
         patch.avatarScale = value.avatarScale;
     if (typeof value.startWithWindows === 'boolean')

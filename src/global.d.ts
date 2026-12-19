@@ -5,7 +5,7 @@ declare global {
     ylw: {
       settings: {
         get: () => Promise<YlwSettings>;
-        update: (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'avatarScale' | 'startWithWindows'>>) => Promise<YlwSettings>;
+        update: (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'avatarScale' | 'startWithWindows'>>) => Promise<YlwSettings>;
       };
       avatar: {
         import: () => Promise<{ ok: boolean; error?: string }>;
@@ -68,7 +68,7 @@ declare global {
   }
 
   interface YlwSettings {
-    schemaVersion: 8;
+    schemaVersion: 9;
     avatarKind: 'observer' | 'vrm';
     avatarPath?: string;
     clickThrough: boolean;
@@ -91,6 +91,14 @@ declare global {
     allowedDirectories: string[];
     localActivityHistoryEnabled: boolean;
     confirmationPreference: 'always' | 'summary';
+    speechEnabled: boolean;
+    speechVoiceUri?: string;
+    speechRate: number;
+    speechVolume: number;
+    speechMuted: boolean;
+    autonomousBehaviourEnabled: boolean;
+    quietMode: boolean;
+    humourFrequency: 'low' | 'normal' | 'high';
     avatarScale: number;
     startWithWindows: boolean;
     lastBounds?: { x: number; y: number; width: number; height: number };

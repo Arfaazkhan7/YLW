@@ -5,7 +5,7 @@ const electron_1 = require("electron");
 const node_fs_1 = require("node:fs");
 const node_path_1 = require("node:path");
 const defaults = {
-    schemaVersion: 8,
+    schemaVersion: 9,
     avatarKind: 'observer',
     clickThrough: false,
     autonomousWalking: true,
@@ -29,6 +29,13 @@ const defaults = {
     allowedDirectories: [],
     localActivityHistoryEnabled: true,
     confirmationPreference: 'always',
+    speechEnabled: true,
+    speechRate: 1,
+    speechVolume: 0.85,
+    speechMuted: false,
+    autonomousBehaviourEnabled: true,
+    quietMode: false,
+    humourFrequency: 'normal',
     avatarScale: 1,
     startWithWindows: false,
 };
@@ -51,7 +58,7 @@ class SettingsStore {
         const next = {
             ...this.value,
             ...patch,
-            schemaVersion: 8,
+            schemaVersion: 9,
         };
         next.avatarScale = clamp(Number(next.avatarScale) || 1, 0.7, 1.35);
         next.clickThrough = Boolean(next.clickThrough);
@@ -74,6 +81,14 @@ class SettingsStore {
         next.allowedDirectories = sanitiseDirectories(next.allowedDirectories);
         next.localActivityHistoryEnabled = Boolean(next.localActivityHistoryEnabled);
         next.confirmationPreference = next.confirmationPreference === 'summary' ? 'summary' : 'always';
+        next.speechEnabled = Boolean(next.speechEnabled);
+        next.speechVoiceUri = typeof next.speechVoiceUri === 'string' && next.speechVoiceUri.length <= 300 ? next.speechVoiceUri : undefined;
+        next.speechRate = clamp(Number(next.speechRate) || 1, 0.7, 1.4);
+        next.speechVolume = clamp(Number(next.speechVolume) || defaults.speechVolume, 0, 1);
+        next.speechMuted = Boolean(next.speechMuted);
+        next.autonomousBehaviourEnabled = Boolean(next.autonomousBehaviourEnabled);
+        next.quietMode = Boolean(next.quietMode);
+        next.humourFrequency = next.humourFrequency === 'low' || next.humourFrequency === 'high' ? next.humourFrequency : 'normal';
         next.startWithWindows = Boolean(next.startWithWindows);
         next.avatarKind = next.avatarKind === 'vrm' && next.avatarPath ? 'vrm' : 'observer';
         if (next.avatarKind === 'observer')
@@ -103,8 +118,8 @@ class SettingsStore {
         // prior click-through preference must not make the new body-click controls
         // unreachable on the first updated launch.
         const persistedSchemaVersion = value.schemaVersion;
-        const isLegacyAvatarSettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3 && persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8;
-        const hasPreviousShortcutSemantics = persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8;
+        const isLegacyAvatarSettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3 && persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8 && persistedSchemaVersion !== 9;
+        const hasPreviousShortcutSemantics = persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8 && persistedSchemaVersion !== 9;
         // An old Ollama selection becomes Vireonix automatically. A prior manual
         // Gemini selection retains its model name, but does not enable paid-cloud
         // fallback without the user's explicit new consent.
@@ -134,11 +149,19 @@ class SettingsStore {
             allowedDirectories: sanitiseDirectories(value.allowedDirectories),
             localActivityHistoryEnabled: value.localActivityHistoryEnabled !== false,
             confirmationPreference: value.confirmationPreference === 'summary' ? 'summary' : 'always',
+            speechEnabled: value.speechEnabled !== false,
+            speechVoiceUri: typeof value.speechVoiceUri === 'string' && value.speechVoiceUri.length <= 300 ? value.speechVoiceUri : undefined,
+            speechRate: clamp(Number(value.speechRate) || 1, 0.7, 1.4),
+            speechVolume: clamp(Number(value.speechVolume) || defaults.speechVolume, 0, 1),
+            speechMuted: Boolean(value.speechMuted),
+            autonomousBehaviourEnabled: value.autonomousBehaviourEnabled !== false,
+            quietMode: Boolean(value.quietMode),
+            humourFrequency: value.humourFrequency === 'low' || value.humourFrequency === 'high' ? value.humourFrequency : 'normal',
             avatarScale: clamp(Number(value.avatarScale) || 1, 0.7, 1.35),
             startWithWindows: Boolean(value.startWithWindows),
             lastBounds: value.lastBounds && isValidBounds(value.lastBounds) ? value.lastBounds : undefined,
             lastAvatarPosition: value.lastAvatarPosition && isValidAvatarPosition(value.lastAvatarPosition) ? value.lastAvatarPosition : undefined,
-            schemaVersion: 8,
+            schemaVersion: 9,
         };
     }
     write() {
