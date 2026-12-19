@@ -72,10 +72,14 @@ After checkpoint `35c5fb7`, `npm.cmd run dev` restarted successfully. Electron r
 
 ## Window-control and per-step confirmation increment
 
+Validated functional checkpoint: `6002094`.
+
 The native helper now enumerates bounded visible top-level windows and returns process, title, handle and bounds. It can focus an exact window and close an exact window using the accessibility WindowPattern, with a verified `WM_CLOSE` fallback if UI Automation fails during teardown. It reports failure if the window remains open, including when unsaved-work confirmation may be pending. The local task layer routes listing windows, switching to a unique allow-listed application window and closing an allow-listed application window. Ambiguous or missing targets cause no action. Window titles and handles remain local.
 
 The workflow engine now binds confirmation to one specific step ID. A multi-step regression test showed that approving the first close did not authorize the second. Electron main shows another native confirmation dialog for each protected step. That dialog loop passed TypeScript/build checks and a workflow-level test; it has not yet been clicked through in the actual companion.
 
 The controlled WPF test app was discovered, focused and closed by the native helper on Windows. An intermittent UI Automation initialization error appeared on repeat runs; the exact-handle `WM_CLOSE` fallback was added and three subsequent controlled runs passed. This is evidence for the controlled window path, not every third-party application. `npm.cmd run build` passed after these changes; all Phase 2, Phase 3, Phase 5B, reminder and memory regression scripts passed. The browser, YouTube and full chat-level desktop acceptance work remains open.
+
+The development app was restarted from `6002094`. Electron logged Observer VRM 0.x, 25 valid VRMA assets, zero asset registry issues and a ready renderer scene. The same VRM 0.x look-at/proxy and development CSP warnings remain. The visible task confirmation loop and application switching from chat have not been manually exercised in this startup check.
 
 The project is still in development. No installer or Setup.exe was generated. Do not treat the incomplete areas as finished.
