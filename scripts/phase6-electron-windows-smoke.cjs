@@ -24,6 +24,11 @@ const automation = {
 const call = (operation, handle) => automation.request({ id: `smoke-${++sequence}`, operation, ...(handle ? { handle } : {}) });
 
 app.whenReady().then(async () => {
+  const context = await call('user-context');
+  assert.equal(context.Ok, true, context.Message);
+  assert.equal(typeof context.Data.ForegroundProcess, 'string');
+  assert.equal(typeof context.Data.IdleSeconds, 'number');
+  assert.equal(Object.hasOwn(context.Data, 'WindowTitle'), false, 'Activity awareness must not read window titles.');
   const child = spawn(testApp, [], { windowsHide: false, stdio: 'ignore' });
   try {
     let window;

@@ -190,6 +190,15 @@ export default function App() {
       else if (event.kind === 'stopped') say('Media paused.');
       else if (event.title) say(`Now playing: ${event.title}`);
     });
+    const stopContext = window.ylw.companion.onContext((event) => {
+      if (!settingsRef.current?.activeWindowAwarenessEnabled || settingsRef.current.quietMode || settingsRef.current.focusModeEnabled) return;
+      if (!settingsRef.current.autonomousBehaviourEnabled || activeChatRequest.current || activeLocalTask.current) return;
+      const announcement = event.kind === 'break-suggestion'
+        ? `You've been active for about ${event.activeMinutes} minutes. Want to take a short break?`
+        : `${event.application} is open. Let me know if you need a hand.`;
+      say(announcement);
+      if (!settingsRef.current?.quietMode) speechRef.current?.speak(announcement, 0);
+    });
     void window.ylw.window.getWalkState().then((state) => {
       liveWalkStateRef.current = state;
       setWalkState(state);
@@ -208,6 +217,7 @@ export default function App() {
       stopPushToTalk();
       stopReminder();
       stopMedia();
+      stopContext();
       window.clearTimeout(clearMessage.current);
       window.clearTimeout(clickTimer.current);
       window.clearTimeout(previewFallbackTimer.current);
@@ -402,7 +412,7 @@ export default function App() {
     setDragEnabled(false);
   };
 
-  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'mediaAwarenessEnabled' | 'watchTogetherEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'pushToTalkShortcut' | 'whisperExecutablePath' | 'whisperModelPath' | 'avatarScale' | 'startWithWindows'>>) => {
+  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'mediaAwarenessEnabled' | 'watchTogetherEnabled' | 'activeWindowAwarenessEnabled' | 'focusModeEnabled' | 'interactionFrequency' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'pushToTalkShortcut' | 'whisperExecutablePath' | 'whisperModelPath' | 'avatarScale' | 'startWithWindows'>>) => {
     void window.ylw.settings.update(patch).then(setSettings);
   };
   const toggleListening = async () => {
@@ -693,6 +703,9 @@ export default function App() {
           <label><input type="checkbox" checked={settings.browserAutomationEnabled} onChange={(event) => updateSettings({ browserAutomationEnabled: event.target.checked })} /> Browser automation</label>
           <label><input type="checkbox" checked={settings.mediaAwarenessEnabled} onChange={(event) => updateSettings({ mediaAwarenessEnabled: event.target.checked })} /> Local media awareness and playback controls</label>
           <label><input type="checkbox" checked={settings.watchTogetherEnabled} disabled={!settings.mediaAwarenessEnabled} onChange={(event) => updateSettings({ watchTogetherEnabled: event.target.checked })} /> Watch together comments (local metadata only)</label>
+          <label><input type="checkbox" checked={settings.activeWindowAwarenessEnabled} onChange={(event) => updateSettings({ activeWindowAwarenessEnabled: event.target.checked })} /> Local active app and break awareness (process names only)</label>
+          <label><input type="checkbox" checked={settings.focusModeEnabled} onChange={(event) => updateSettings({ focusModeEnabled: event.target.checked })} /> Focus mode (suppress companion comments)</label>
+          <label>Interaction frequency <select value={settings.interactionFrequency} onChange={(event) => updateSettings({ interactionFrequency: event.target.value as YlwSettings['interactionFrequency'] })}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
           <label><input type="checkbox" checked={settings.applicationControlEnabled} onChange={(event) => updateSettings({ applicationControlEnabled: event.target.checked })} /> Application & system control</label>
           <label><input type="checkbox" checked={settings.screenCaptureEnabled} onChange={(event) => updateSettings({ screenCaptureEnabled: event.target.checked })} /> Screen capture (not implemented)</label>
           <label><input type="checkbox" checked={settings.microphoneAccessEnabled} onChange={(event) => updateSettings({ microphoneAccessEnabled: event.target.checked })} /> Microphone access for local push-to-talk</label>

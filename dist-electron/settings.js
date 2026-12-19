@@ -25,6 +25,9 @@ const defaults = {
     browserAutomationEnabled: false,
     mediaAwarenessEnabled: false,
     watchTogetherEnabled: false,
+    activeWindowAwarenessEnabled: false,
+    focusModeEnabled: false,
+    interactionFrequency: 'low',
     applicationControlEnabled: false,
     screenCaptureEnabled: false,
     microphoneAccessEnabled: false,
@@ -80,6 +83,9 @@ class SettingsStore {
         next.browserAutomationEnabled = Boolean(next.browserAutomationEnabled);
         next.mediaAwarenessEnabled = Boolean(next.mediaAwarenessEnabled);
         next.watchTogetherEnabled = Boolean(next.watchTogetherEnabled) && next.mediaAwarenessEnabled;
+        next.activeWindowAwarenessEnabled = Boolean(next.activeWindowAwarenessEnabled);
+        next.focusModeEnabled = Boolean(next.focusModeEnabled);
+        next.interactionFrequency = next.interactionFrequency === 'normal' || next.interactionFrequency === 'high' ? next.interactionFrequency : 'low';
         next.applicationControlEnabled = Boolean(next.applicationControlEnabled);
         next.screenCaptureEnabled = Boolean(next.screenCaptureEnabled);
         next.microphoneAccessEnabled = Boolean(next.microphoneAccessEnabled);
@@ -155,6 +161,9 @@ class SettingsStore {
             browserAutomationEnabled: Boolean(value.browserAutomationEnabled),
             mediaAwarenessEnabled: Boolean(value.mediaAwarenessEnabled),
             watchTogetherEnabled: Boolean(value.watchTogetherEnabled) && Boolean(value.mediaAwarenessEnabled),
+            activeWindowAwarenessEnabled: Boolean(value.activeWindowAwarenessEnabled),
+            focusModeEnabled: Boolean(value.focusModeEnabled),
+            interactionFrequency: value.interactionFrequency === 'normal' || value.interactionFrequency === 'high' ? value.interactionFrequency : 'low',
             applicationControlEnabled: Boolean(value.applicationControlEnabled),
             screenCaptureEnabled: Boolean(value.screenCaptureEnabled),
             microphoneAccessEnabled: Boolean(value.microphoneAccessEnabled),

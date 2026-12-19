@@ -5,7 +5,7 @@ declare global {
     ylw: {
       settings: {
         get: () => Promise<YlwSettings>;
-        update: (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'mediaAwarenessEnabled' | 'watchTogetherEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'avatarScale' | 'startWithWindows'>>) => Promise<YlwSettings>;
+        update: (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'mediaAwarenessEnabled' | 'watchTogetherEnabled' | 'activeWindowAwarenessEnabled' | 'focusModeEnabled' | 'interactionFrequency' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'avatarScale' | 'startWithWindows'>>) => Promise<YlwSettings>;
       };
       avatar: {
         import: () => Promise<{ ok: boolean; error?: string }>;
@@ -64,6 +64,7 @@ declare global {
       };
       reminders: { onDelivered: (listener: (value: { title: string; missed: boolean }) => void) => () => void; };
       media: { onChanged: (listener: (value: { kind: 'started' | 'stopped' | 'changed'; application: string; title: string; status: string }) => void) => () => void; };
+      companion: { onContext: (listener: (value: { kind: 'active-application'; application: string } | { kind: 'break-suggestion'; activeMinutes: number }) => void) => () => void; };
       uia: { status: () => Promise<{ available: boolean; activeRequests: number }>; };
       window: {
         moveBy: (x: number, y: number) => void;
@@ -107,6 +108,9 @@ declare global {
     browserAutomationEnabled: boolean;
     mediaAwarenessEnabled: boolean;
     watchTogetherEnabled: boolean;
+    activeWindowAwarenessEnabled: boolean;
+    focusModeEnabled: boolean;
+    interactionFrequency: 'low' | 'normal' | 'high';
     applicationControlEnabled: boolean;
     screenCaptureEnabled: boolean;
     microphoneAccessEnabled: boolean;

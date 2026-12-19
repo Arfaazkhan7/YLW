@@ -74,6 +74,9 @@ const api = {
     media: {
         onChanged: (listener) => { const callback = (_event, value) => listener(value); electron_1.ipcRenderer.on('media:changed', callback); return () => electron_1.ipcRenderer.removeListener('media:changed', callback); },
     },
+    companion: {
+        onContext: (listener) => { const callback = (_event, value) => listener(value); electron_1.ipcRenderer.on('companion:context', callback); return () => electron_1.ipcRenderer.removeListener('companion:context', callback); },
+    },
     uia: { status: () => electron_1.ipcRenderer.invoke('uia:status') },
     window: {
         moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),

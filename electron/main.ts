@@ -32,6 +32,7 @@ import { LocalRecognizer } from './voice/local-recognizer';
 import { UiAutomationService } from './native/uia-service';
 import { MediaSessionService } from './media/media-session';
 import { MediaMonitor } from './media/media-monitor';
+import { CompanionContextMonitor } from './companion/context-monitor';
 import { SettingsStore } from './settings';
 import { CompanionWindow } from './window-manager';
 
@@ -56,6 +57,7 @@ let uiAutomation: UiAutomationService;
 let reminders: ReminderStore;
 let privateMemory: PrivateMemoryStore;
 let mediaMonitor: MediaMonitor;
+let contextMonitor: CompanionContextMonitor;
 const pendingTaskConfirmations = new Set<string>();
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
@@ -116,6 +118,7 @@ app.whenReady().then(() => {
   const mediaSession = new MediaSessionService();
   workflowEngine = new WorkflowEngine(securityEngine, new LocalSkills(filesystemPolicy, uiAutomation, reminders, mediaSession), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
   mediaMonitor = new MediaMonitor(mediaSession, () => settings.get(), (event) => companion?.get()?.webContents.send('media:changed', event));
+  contextMonitor = new CompanionContextMonitor(uiAutomation, () => settings.get(), (event) => companion?.get()?.webContents.send('companion:context', event));
   spatial = new SpatialCoordinateEngine();
   interactionController = new LocalInteractionController(spatial, (state) => companion?.get()?.webContents.send('spatial:state', state));
   localRecognizer = new LocalRecognizer();
@@ -187,6 +190,7 @@ app.whenReady().then(() => {
   createTray();
   registerIpc();
   mediaMonitor.start();
+  contextMonitor.start();
   globalShortcut.register('CommandOrControl+Shift+Y', () => {
     const overlay = companion.get();
     if (!overlay || overlay.isDestroyed()) return;
@@ -241,7 +245,7 @@ function captureDevelopmentRenderer(window: BrowserWindow, url: string): void {
   }, delay);
 }
 
-app.on('before-quit', () => { quitting = true; mediaMonitor?.dispose(); uiAutomation?.dispose(); reminders?.dispose(); });
+app.on('before-quit', () => { quitting = true; contextMonitor?.dispose(); mediaMonitor?.dispose(); uiAutomation?.dispose(); reminders?.dispose(); });
 app.on('will-quit', () => globalShortcut.unregisterAll());
 
 function registerIpc(): void {
@@ -467,6 +471,9 @@ function validateSettingsPatch(input: unknown): Record<string, unknown> {
   if (typeof value.browserAutomationEnabled === 'boolean') patch.browserAutomationEnabled = value.browserAutomationEnabled;
   if (typeof value.mediaAwarenessEnabled === 'boolean') patch.mediaAwarenessEnabled = value.mediaAwarenessEnabled;
   if (typeof value.watchTogetherEnabled === 'boolean') patch.watchTogetherEnabled = value.watchTogetherEnabled;
+  if (typeof value.activeWindowAwarenessEnabled === 'boolean') patch.activeWindowAwarenessEnabled = value.activeWindowAwarenessEnabled;
+  if (typeof value.focusModeEnabled === 'boolean') patch.focusModeEnabled = value.focusModeEnabled;
+  if (value.interactionFrequency === 'low' || value.interactionFrequency === 'normal' || value.interactionFrequency === 'high') patch.interactionFrequency = value.interactionFrequency;
   if (typeof value.applicationControlEnabled === 'boolean') patch.applicationControlEnabled = value.applicationControlEnabled;
   if (typeof value.screenCaptureEnabled === 'boolean') patch.screenCaptureEnabled = value.screenCaptureEnabled;
   if (typeof value.microphoneAccessEnabled === 'boolean') patch.microphoneAccessEnabled = value.microphoneAccessEnabled;
@@ -530,6 +537,7 @@ function bundledAnimationRoot(): string {
 function updateSettings(patch: Record<string, unknown>) {
   const next = settings.update(patch);
   if (Object.prototype.hasOwnProperty.call(patch, 'mediaAwarenessEnabled')) mediaMonitor?.refresh();
+  if (Object.prototype.hasOwnProperty.call(patch, 'activeWindowAwarenessEnabled')) contextMonitor?.refresh();
   companion.setClickThrough(next.clickThrough);
   if (Object.prototype.hasOwnProperty.call(patch, 'autonomousWalking')) companion.setAutonomousWalking(next.autonomousWalking);
   if (Object.prototype.hasOwnProperty.call(patch, 'mouseFollow')) companion.setMouseFollow(next.mouseFollow);

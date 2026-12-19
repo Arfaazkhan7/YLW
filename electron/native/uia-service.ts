@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { execFile, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 
-export type UiAutomationOperation = 'foreground' | 'windows' | 'controls' | 'focus' | 'close-window' | 'invoke' | 'set-value' | 'read-value' | 'press-enter' | 'scroll' | 'scroll-into-view' | 'select-tab' | 'close-tab' | 'window-state';
+export type UiAutomationOperation = 'user-context' | 'foreground' | 'windows' | 'controls' | 'focus' | 'close-window' | 'invoke' | 'set-value' | 'read-value' | 'press-enter' | 'scroll' | 'scroll-into-view' | 'select-tab' | 'close-tab' | 'window-state';
 export type UiAutomationTarget = { automationId?: string; name?: string; namePrefix?: string; controlType?: 'button' | 'checkbox' | 'edit' | 'hyperlink' | 'listitem' | 'menuitem' | 'tabitem' | 'window' };
 export type UiAutomationVerification = { target: UiAutomationTarget; name?: string; value?: string; selected?: boolean };
 export type UiAutomationRequest = { id: string; operation: UiAutomationOperation; handle?: number; maxElements?: number; target?: UiAutomationTarget; text?: string; direction?: 'up' | 'down' | 'left' | 'right'; amount?: 'small' | 'large'; windowState?: 'minimize' | 'maximize' | 'normal'; verification?: UiAutomationVerification };
@@ -51,7 +51,7 @@ function validate(value: unknown): UiAutomationRequest {
   if (!isObject(value)) throw new Error('Invalid UI Automation request.');
   const x = value;
   if (typeof x.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(x.id)) throw new Error('Invalid request identifier.');
-  if (!['foreground', 'windows', 'controls', 'focus', 'close-window', 'invoke', 'set-value', 'read-value', 'press-enter', 'scroll', 'scroll-into-view', 'select-tab', 'close-tab', 'window-state'].includes(String(x.operation))) throw new Error('Unsupported UI Automation operation.');
+  if (!['user-context', 'foreground', 'windows', 'controls', 'focus', 'close-window', 'invoke', 'set-value', 'read-value', 'press-enter', 'scroll', 'scroll-into-view', 'select-tab', 'close-tab', 'window-state'].includes(String(x.operation))) throw new Error('Unsupported UI Automation operation.');
   if (x.handle !== undefined && (!isSafePositiveInteger(x.handle))) throw new Error('Invalid window handle.');
   if (x.maxElements !== undefined && (!isSafePositiveInteger(x.maxElements) || x.maxElements > 200)) throw new Error('Invalid maximum control count.');
   const operation = x.operation as UiAutomationOperation;

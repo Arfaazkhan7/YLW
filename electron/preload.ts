@@ -73,6 +73,9 @@ const api = {
   media: {
     onChanged: (listener: (value: { kind: 'started' | 'stopped' | 'changed'; application: string; title: string; status: string }) => void) => { const callback = (_event: Electron.IpcRendererEvent, value: { kind: 'started' | 'stopped' | 'changed'; application: string; title: string; status: string }) => listener(value); ipcRenderer.on('media:changed', callback); return () => ipcRenderer.removeListener('media:changed', callback); },
   },
+  companion: {
+    onContext: (listener: (value: { kind: 'active-application'; application: string } | { kind: 'break-suggestion'; activeMinutes: number }) => void) => { const callback = (_event: Electron.IpcRendererEvent, value: { kind: 'active-application'; application: string } | { kind: 'break-suggestion'; activeMinutes: number }) => listener(value); ipcRenderer.on('companion:context', callback); return () => ipcRenderer.removeListener('companion:context', callback); },
+  },
   uia: { status: () => ipcRenderer.invoke('uia:status') },
   window: {
     moveBy: (x: number, y: number) => ipcRenderer.send('window:move-by', x, y),

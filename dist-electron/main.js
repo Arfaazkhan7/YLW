@@ -21,6 +21,7 @@ const local_recognizer_1 = require("./voice/local-recognizer");
 const uia_service_1 = require("./native/uia-service");
 const media_session_1 = require("./media/media-session");
 const media_monitor_1 = require("./media/media-monitor");
+const context_monitor_1 = require("./companion/context-monitor");
 const settings_1 = require("./settings");
 const window_manager_1 = require("./window-manager");
 let settings;
@@ -44,6 +45,7 @@ let uiAutomation;
 let reminders;
 let privateMemory;
 let mediaMonitor;
+let contextMonitor;
 const pendingTaskConfirmations = new Set();
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
@@ -100,6 +102,7 @@ electron_1.app.whenReady().then(() => {
     const mediaSession = new media_session_1.MediaSessionService();
     workflowEngine = new workflow_engine_1.WorkflowEngine(securityEngine, new local_skills_1.LocalSkills(filesystemPolicy, uiAutomation, reminders, mediaSession), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
     mediaMonitor = new media_monitor_1.MediaMonitor(mediaSession, () => settings.get(), (event) => companion?.get()?.webContents.send('media:changed', event));
+    contextMonitor = new context_monitor_1.CompanionContextMonitor(uiAutomation, () => settings.get(), (event) => companion?.get()?.webContents.send('companion:context', event));
     spatial = new coordinate_engine_1.SpatialCoordinateEngine();
     interactionController = new interaction_controller_1.LocalInteractionController(spatial, (state) => companion?.get()?.webContents.send('spatial:state', state));
     localRecognizer = new local_recognizer_1.LocalRecognizer();
@@ -175,6 +178,7 @@ electron_1.app.whenReady().then(() => {
     createTray();
     registerIpc();
     mediaMonitor.start();
+    contextMonitor.start();
     electron_1.globalShortcut.register('CommandOrControl+Shift+Y', () => {
         const overlay = companion.get();
         if (!overlay || overlay.isDestroyed())
@@ -234,7 +238,7 @@ function captureDevelopmentRenderer(window, url) {
         }).catch((error) => console.error('[YLW] Renderer capture failed', error));
     }, delay);
 }
-electron_1.app.on('before-quit', () => { quitting = true; mediaMonitor?.dispose(); uiAutomation?.dispose(); reminders?.dispose(); });
+electron_1.app.on('before-quit', () => { quitting = true; contextMonitor?.dispose(); mediaMonitor?.dispose(); uiAutomation?.dispose(); reminders?.dispose(); });
 electron_1.app.on('will-quit', () => electron_1.globalShortcut.unregisterAll());
 function registerIpc() {
     electron_1.ipcMain.handle('settings:get', (event) => { assertTrustedSender(event); return settings.get(); });
@@ -508,6 +512,12 @@ function validateSettingsPatch(input) {
         patch.mediaAwarenessEnabled = value.mediaAwarenessEnabled;
     if (typeof value.watchTogetherEnabled === 'boolean')
         patch.watchTogetherEnabled = value.watchTogetherEnabled;
+    if (typeof value.activeWindowAwarenessEnabled === 'boolean')
+        patch.activeWindowAwarenessEnabled = value.activeWindowAwarenessEnabled;
+    if (typeof value.focusModeEnabled === 'boolean')
+        patch.focusModeEnabled = value.focusModeEnabled;
+    if (value.interactionFrequency === 'low' || value.interactionFrequency === 'normal' || value.interactionFrequency === 'high')
+        patch.interactionFrequency = value.interactionFrequency;
     if (typeof value.applicationControlEnabled === 'boolean')
         patch.applicationControlEnabled = value.applicationControlEnabled;
     if (typeof value.screenCaptureEnabled === 'boolean')
@@ -588,6 +598,8 @@ function updateSettings(patch) {
     const next = settings.update(patch);
     if (Object.prototype.hasOwnProperty.call(patch, 'mediaAwarenessEnabled'))
         mediaMonitor?.refresh();
+    if (Object.prototype.hasOwnProperty.call(patch, 'activeWindowAwarenessEnabled'))
+        contextMonitor?.refresh();
     companion.setClickThrough(next.clickThrough);
     if (Object.prototype.hasOwnProperty.call(patch, 'autonomousWalking'))
         companion.setAutonomousWalking(next.autonomousWalking);

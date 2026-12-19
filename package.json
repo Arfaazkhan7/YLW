@@ -31,7 +31,8 @@
     "test:phase6-windows-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-windows-smoke.cjs",
     "test:phase6-browser-tabs": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-browser-tabs-smoke.cjs",
     "test:phase6-browser-tabs-edge": "set \"YLW_BROWSER_SMOKE=edge\" && npm run test:phase6-browser-tabs",
-    "test:phase6-youtube-latest": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-youtube-latest-smoke.cjs"
+    "test:phase6-youtube-latest": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-youtube-latest-smoke.cjs",
+    "test:phase6-context-monitor": "npm run build:main && node scripts/phase6-context-monitor-test.js"
   },
   "dependencies": {
     "@pixiv/three-vrm": "^3.4.2",

@@ -14,6 +14,7 @@ record Verification(Target? Target, string? Name, string? Value, bool? Selected)
 record Request(string? Id, string? Operation, long? Handle, int? MaxElements, Target? Target, string? Text, string? Direction, string? Amount, string? WindowState, Verification? Verification);
 record Rect(double X, double Y, double Width, double Height);
 record Element(string Name, string AutomationId, string ControlType, Rect Bounds, bool Enabled, bool Visible);
+record UserContext(string ForegroundProcess, uint IdleSeconds);
 record Response(bool Ok, string Message, object? Data = null);
 
 static class Native {
@@ -31,7 +32,10 @@ static class Native {
   [DllImport("user32.dll", SetLastError = true)] internal static extern uint SendInput(uint count, Input[] inputs, int size);
   [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
   [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+  [DllImport("user32.dll", SetLastError = true)] internal static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+  [DllImport("kernel32.dll")] internal static extern uint GetTickCount();
   [StructLayout(LayoutKind.Sequential)] internal struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [StructLayout(LayoutKind.Sequential)] internal struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
   [StructLayout(LayoutKind.Sequential)] internal struct Input { public uint Type; public InputUnion Union; }
   [StructLayout(LayoutKind.Explicit, Size = 32)] internal struct InputUnion { [FieldOffset(0)] public KeyboardInput Keyboard; }
   [StructLayout(LayoutKind.Sequential)] internal struct KeyboardInput { public ushort VirtualKey; public ushort Scan; public uint Flags; public uint Time; public UIntPtr ExtraInfo; }
@@ -57,6 +61,7 @@ try {
       if (!ValidRequest(request, out var reason)) { Write(new Response(false, reason ?? "Invalid native automation request.")); return; }
   var op = request.Operation!.ToLowerInvariant();
   if (op == "diagnostics") { Write(Diagnostics()); return; }
+  if (op == "user-context") { Write(ReadUserContext()); return; }
   if (op == "windows") { Write(new Response(true, "Visible top-level windows enumerated.", Windows(Math.Clamp(request.MaxElements ?? 80, 1, 200)))); return; }
   var handle = request.Handle is > 0 ? new IntPtr(request.Handle.Value) : Native.GetForegroundWindow();
   if (handle == IntPtr.Zero || !Native.IsWindow(handle)) { Write(new Response(false, "The target window is no longer available.")); return; }
@@ -133,6 +138,21 @@ static Response Diagnostics() {
     automationCoreLoadable = coreLoaded,
   });
 }
+static Response ReadUserContext() {
+  var input = new Native.LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<Native.LASTINPUTINFO>() };
+  if (!Native.GetLastInputInfo(ref input)) return new Response(false, "Windows input activity is unavailable.");
+  var idleSeconds = unchecked(Native.GetTickCount() - input.dwTime) / 1000;
+  var processName = "";
+  var foreground = Native.GetForegroundWindow();
+  if (foreground != IntPtr.Zero) {
+    _ = Native.GetWindowThreadProcessId(foreground, out var processId);
+    if (processId > 0) {
+      try { processName = Process.GetProcessById((int)processId).ProcessName; }
+      catch (ArgumentException) { /* Foreground process exited during the sample. */ }
+    }
+  }
+  return new Response(true, "Local foreground process and input inactivity read.", new UserContext(processName, idleSeconds));
+}
 static IEnumerable<Element> Controls(IntPtr handle, int maximum) {
   var root = AutomationElement.FromHandle(handle); var condition = new PropertyCondition(AutomationElement.IsControlElementProperty, true);
   var all = root.FindAll(TreeScope.Descendants, condition); var values = new List<Element>();
@@ -143,7 +163,7 @@ static bool ValidRequest(Request request, out string? reason) {
   reason = null;
   var operation = request.Operation?.ToLowerInvariant();
   if (request.Id is null || request.Id.Length is < 1 or > 80 || !request.Id.All(ch => char.IsLetterOrDigit(ch) || ch is '_' or '-')) { reason = "Invalid request identifier."; return false; }
-  if (operation is not ("diagnostics" or "foreground" or "windows" or "controls" or "focus" or "close-window" or "invoke" or "set-value" or "read-value" or "press-enter" or "scroll" or "scroll-into-view" or "select-tab" or "close-tab" or "window-state")) { reason = "Unsupported native operation."; return false; }
+  if (operation is not ("diagnostics" or "user-context" or "foreground" or "windows" or "controls" or "focus" or "close-window" or "invoke" or "set-value" or "read-value" or "press-enter" or "scroll" or "scroll-into-view" or "select-tab" or "close-tab" or "window-state")) { reason = "Unsupported native operation."; return false; }
   if (operation == "close-window" && request.Handle is not > 0) { reason = "Closing requires an explicit window handle."; return false; }
   if (operation == "press-enter" && request.Handle is not > 0) { reason = "Address entry requires an explicit window handle."; return false; }
   if (request.Handle is <= 0) { reason = "Invalid window handle."; return false; }
