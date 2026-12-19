@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text;
+using System.Threading;
 using System.Windows.Automation;
 
 record Target(string? AutomationId, string? Name, string? ControlType);
@@ -14,12 +16,17 @@ record Element(string Name, string AutomationId, string ControlType, Rect Bounds
 record Response(bool Ok, string Message, object? Data = null);
 
 static class Native {
+  internal delegate bool EnumWindowsCallback(IntPtr handle, IntPtr parameter);
+  [DllImport("user32.dll")] internal static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetWindowText(IntPtr handle, StringBuilder text, int maximum);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetWindowTextLength(IntPtr handle);
   [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] internal static extern bool IsWindowEnabled(IntPtr hWnd);
   [DllImport("user32.dll")] internal static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll", SetLastError = true)] internal static extern bool PostMessage(IntPtr handle, uint message, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
   [StructLayout(LayoutKind.Sequential)] internal struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 }
@@ -36,17 +43,20 @@ private static readonly Dictionary<string, ControlType> ControlTypes = new(Strin
   ["tabitem"] = ControlType.TabItem,
     ["window"] = ControlType.Window,
 };
+  [STAThread]
 public static void Main() {
 try {
   var request = JsonSerializer.Deserialize<Request>(Console.In.ReadToEnd(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
       if (request is null) { Write(new Response(false, "Invalid native automation request.")); return; }
       if (!ValidRequest(request, out var reason)) { Write(new Response(false, reason ?? "Invalid native automation request.")); return; }
   var op = request.Operation!.ToLowerInvariant();
+  if (op == "windows") { Write(new Response(true, "Visible top-level windows enumerated.", Windows(Math.Clamp(request.MaxElements ?? 80, 1, 200)))); return; }
   var handle = request.Handle is > 0 ? new IntPtr(request.Handle.Value) : Native.GetForegroundWindow();
   if (handle == IntPtr.Zero || !Native.IsWindow(handle)) { Write(new Response(false, "The target window is no longer available.")); return; }
   if (op == "foreground") { Write(new Response(true, "Foreground window read.", Window(handle))); return; }
   if (op == "controls") { Write(new Response(true, "Accessible controls read.", Controls(handle, Math.Clamp(request.MaxElements ?? 80, 1, 200)))); return; }
   if (op == "focus") { Write(Focus(handle)); return; }
+  if (op == "close-window") { Write(CloseWindow(handle)); return; }
   var root = AutomationElement.FromHandle(handle);
   if (op == "scroll" && request.Target is null) { Write(Scroll(root, request)); return; }
   if (request.Target is null) { Write(new Response(false, "This operation requires a structured control target.")); return; }
@@ -59,12 +69,31 @@ try {
   if (op == "select-tab") { Write(SelectTab(target)); return; }
   if (op == "window-state") { Write(SetWindowState(target, request.WindowState)); return; }
   Write(new Response(false, "Unsupported native operation."));
-} catch (Exception error) { Write(new Response(false, $"Native helper failed: {error.Message}")); }
+} catch (Exception error) { Write(new Response(false, $"Native helper failed: {error.GetBaseException().Message}")); }
 
 static object Window(IntPtr handle) {
   Native.GetWindowRect(handle, out var rect); var processId = 0u; _ = Native.GetWindowThreadProcessId(handle, out processId);
   var process = Process.GetProcessById((int)processId); var element = AutomationElement.FromHandle(handle);
   return new { handle = handle.ToInt64(), processId, process = process.ProcessName, title = element.Current.Name, visible = Native.IsWindowVisible(handle), enabled = Native.IsWindowEnabled(handle), bounds = new Rect(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top) };
+}
+static IEnumerable<object> Windows(int maximum) {
+  var results = new List<object>();
+  Native.EnumWindows((handle, _) => {
+    if (results.Count >= maximum) return false;
+    if (!Native.IsWindowVisible(handle) || Native.GetWindowTextLength(handle) <= 0) return true;
+    try {
+      var title = new StringBuilder(257);
+      Native.GetWindowText(handle, title, title.Capacity);
+      if (title.Length == 0) return true;
+      Native.GetWindowRect(handle, out var rect);
+      if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) return true;
+      Native.GetWindowThreadProcessId(handle, out var processId);
+      var process = Process.GetProcessById((int)processId);
+      results.Add(new { handle = handle.ToInt64(), processId, process = process.ProcessName, title = title.ToString(), bounds = new Rect(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top) });
+    } catch (Exception) { /* A window can close while it is enumerated. */ }
+    return true;
+  }, IntPtr.Zero);
+  return results;
 }
 static IEnumerable<Element> Controls(IntPtr handle, int maximum) {
   var root = AutomationElement.FromHandle(handle); var condition = new PropertyCondition(AutomationElement.IsControlElementProperty, true);
@@ -76,7 +105,8 @@ static bool ValidRequest(Request request, out string? reason) {
   reason = null;
   var operation = request.Operation?.ToLowerInvariant();
   if (request.Id is null || request.Id.Length is < 1 or > 80 || !request.Id.All(ch => char.IsLetterOrDigit(ch) || ch is '_' or '-')) { reason = "Invalid request identifier."; return false; }
-  if (operation is not ("foreground" or "controls" or "focus" or "invoke" or "set-value" or "scroll" or "select-tab" or "window-state")) { reason = "Unsupported native operation."; return false; }
+  if (operation is not ("foreground" or "windows" or "controls" or "focus" or "close-window" or "invoke" or "set-value" or "scroll" or "select-tab" or "window-state")) { reason = "Unsupported native operation."; return false; }
+  if (operation == "close-window" && request.Handle is not > 0) { reason = "Closing requires an explicit window handle."; return false; }
   if (request.Handle is <= 0) { reason = "Invalid window handle."; return false; }
   if (request.MaxElements is < 1 or > 200) { reason = "Invalid maximum control count."; return false; }
   if (operation is "invoke" or "set-value" or "select-tab" or "window-state" && !ValidTarget(request.Target)) { reason = "A valid control selector is required."; return false; }
@@ -98,6 +128,22 @@ static Response Focus(IntPtr handle) {
   var requested = Native.SetForegroundWindow(handle);
   var focused = Native.GetForegroundWindow() == handle;
   return new Response(requested && focused, focused ? "Window focus verified." : "Windows did not grant foreground focus.", new { requested, focused });
+}
+static Response CloseWindow(IntPtr handle) {
+  if (!Native.IsWindow(handle)) return new Response(false, "The selected window is no longer available.");
+  var patternUsed = false;
+  try {
+    var element = AutomationElement.FromHandle(handle);
+    if (element.TryGetCurrentPattern(WindowPattern.Pattern, out var pattern) && pattern is WindowPattern window) {
+      window.Close();
+      patternUsed = true;
+    }
+  } catch (Exception) { /* UIA can fail during a window's teardown; verify the native handle below. */ }
+  if (!patternUsed && Native.IsWindow(handle) && !Native.PostMessage(handle, 0x0010, IntPtr.Zero, IntPtr.Zero))
+    return new Response(false, "Windows rejected the close request for this window.");
+  for (var i = 0; i < 30 && Native.IsWindow(handle); i++) Thread.Sleep(100);
+  var closed = !Native.IsWindow(handle);
+  return new Response(closed, closed ? "Window close verified." : "The window is still open, perhaps awaiting an unsaved-work prompt.", new { handle = handle.ToInt64(), closed, method = patternUsed ? "window-pattern" : "wm-close" });
 }
 static AutomationElement? FindTarget(AutomationElement root, Target selector, out string? error) {
   error = null;

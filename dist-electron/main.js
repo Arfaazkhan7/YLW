@@ -382,38 +382,43 @@ function registerIpc() {
         assertTrustedSender(event);
         if (typeof id !== 'string' || pendingTaskConfirmations.has(id))
             throw new Error('This task is already awaiting a confirmation.');
-        const result = await workflowEngine.execute(id);
+        let result = await workflowEngine.execute(id);
         if (result.status !== 'awaiting-confirmation')
             return result;
-        const step = result.steps.find((item) => item.status === 'awaiting-confirmation');
-        if (!step)
-            return result;
-        pendingTaskConfirmations.add(result.id);
-        const owner = companion.get();
-        const options = {
-            type: 'warning',
-            title: 'Confirm local action',
-            message: `Allow YLW to perform ${step.toolId}?`,
-            detail: step.toolId === 'file.delete' && typeof step.input.path === 'string'
-                ? `Move this approved item to the recycle bin?\n${step.input.path}`
-                : `This action affects your computer. Requested tool: ${step.toolId}.`,
-            buttons: ['Cancel', 'Allow once'],
-            defaultId: 0,
-            cancelId: 0,
-            noLink: true,
-        };
+        pendingTaskConfirmations.add(id);
         try {
-            const choice = owner ? await electron_1.dialog.showMessageBox(owner, options) : await electron_1.dialog.showMessageBox(options);
-            if (choice.response !== 1) {
-                workflowEngine.cancelPending(result.id);
-                return workflowEngine.get(result.id) ?? result;
+            while (result.status === 'awaiting-confirmation') {
+                const step = result.steps.find((item) => item.status === 'awaiting-confirmation');
+                if (!step)
+                    return result;
+                const owner = companion.get();
+                const options = {
+                    type: 'warning',
+                    title: 'Confirm local action',
+                    message: `Allow YLW to perform ${step.toolId}?`,
+                    detail: step.toolId === 'file.delete' && typeof step.input.path === 'string'
+                        ? `Move this approved item to the recycle bin?\n${step.input.path}`
+                        : step.toolId === 'application.close' && typeof step.input.application === 'string'
+                            ? `Close the ${step.input.application} window? Unsaved work may require attention.`
+                            : `This action affects your computer. Requested tool: ${step.toolId}.`,
+                    buttons: ['Cancel', 'Allow once'],
+                    defaultId: 0,
+                    cancelId: 0,
+                    noLink: true,
+                };
+                const choice = owner ? await electron_1.dialog.showMessageBox(owner, options) : await electron_1.dialog.showMessageBox(options);
+                if (choice.response !== 1) {
+                    workflowEngine.cancelPending(id);
+                    return workflowEngine.get(id) ?? result;
+                }
+                if (workflowEngine.get(id)?.status !== 'awaiting-confirmation')
+                    return workflowEngine.get(id) ?? result;
+                result = await workflowEngine.execute(id, step.id);
             }
-            if (workflowEngine.get(result.id)?.status !== 'awaiting-confirmation')
-                return workflowEngine.get(result.id) ?? result;
-            return workflowEngine.execute(result.id, true);
+            return result;
         }
         finally {
-            pendingTaskConfirmations.delete(result.id);
+            pendingTaskConfirmations.delete(id);
         }
     });
     electron_1.ipcMain.on('task:cancel', (event, id) => { if (isTrustedSender(event)) {

@@ -17,7 +17,7 @@ export class WorkflowEngine {
     const now = Date.now(); const task: LocalTask = { id: randomUUID(), title: intent.kind, status: supported ? 'queued' : 'unsupported', steps, createdAt: now, updatedAt: now, message: supported ? `${steps.length} local step(s) queued.` : intent.clarification ?? 'At least one requested local step is unsupported; nothing was queued.' };
     this.tasks.set(task.id, task); this.event(task, 'task-queued', task.message); return snapshot(task);
   }
-  async execute(id: unknown, confirmed = false): Promise<LocalTask> {
+  async execute(id: unknown, confirmedStepId?: string): Promise<LocalTask> {
     const task = typeof id === 'string' ? this.tasks.get(id) : undefined; if (!task) throw new Error('Unknown task.');
     if (task.status !== 'queued' && task.status !== 'awaiting-confirmation') throw new Error('This task cannot be executed again.');
     if (this.controllers.has(task.id)) throw new Error('This task is already running.');
@@ -32,7 +32,7 @@ export class WorkflowEngine {
         const decision = this.security.evaluate(step.toolId, step.input, this.settings());
         this.event(task, 'action-requested', decision.reason, step.id);
         if (!decision.allowed) return this.failed(task, step, decision.reason);
-        if (decision.requiresConfirmation && !confirmed) { step.status = 'awaiting-confirmation'; task.status = 'awaiting-confirmation'; task.message = decision.reason; return snapshot(task); }
+        if (decision.requiresConfirmation && confirmedStepId !== step.id) { step.status = 'awaiting-confirmation'; task.status = 'awaiting-confirmation'; task.message = decision.reason; return snapshot(task); }
         const result = await withTimeout(this.skills.execute(step.toolId, step.input, this.settings(), controller.signal), 15_000, controller, () => { timedOut = true; });
         if (controller.signal.aborted) return this.cancelled(task, step);
         if (!result.verified && !result.partial) return this.failed(task, step, result.message);
@@ -63,10 +63,13 @@ function planStep(intent: LocalIntent): TaskStep | undefined {
   const e = intent.entities; const action = e.action;
   let toolId: string | undefined; let input: Record<string, unknown> = {};
   if (intent.kind === 'application-control' && action === 'inspect-foreground') { toolId = 'automation.inspect-foreground'; }
+  else if (intent.kind === 'application-control' && action === 'list-windows') { toolId = 'application.list-windows'; }
   else if (intent.kind === 'application-control' && action === 'inspect-controls') { toolId = 'automation.inspect-controls'; }
   else if (intent.kind === 'application-control' && action === 'focus-window') { toolId = 'automation.focus-window'; }
   else if (intent.kind === 'application-control' && (action === 'minimize' || action === 'maximize' || action === 'restore')) { toolId = 'automation.window-state'; input = { target: { controlType: 'window' }, windowState: action === 'restore' ? 'normal' : action }; }
-  else if (intent.kind === 'application-control' && action !== 'close' && e.application) { toolId = 'application.open'; input = { application: e.application }; }
+  else if (intent.kind === 'application-control' && (action === 'close' || action === 'quit') && e.application) { toolId = 'application.close'; input = { application: e.application }; }
+  else if (intent.kind === 'application-control' && action === 'switch' && e.application) { toolId = 'application.switch'; input = { application: e.application }; }
+  else if (intent.kind === 'application-control' && e.application) { toolId = 'application.open'; input = { application: e.application }; }
   else if (intent.kind === 'browser-operation' && action === 'discover-profiles') { toolId = 'browser.discover-profiles'; }
   else if (intent.kind === 'browser-operation' && e.website) { toolId = 'browser.open-public'; input = { url: /^https?:\/\//i.test(e.website) ? e.website : `https://${e.website}`, ...(e.browser ? { browser: e.browser } : {}), ...(e.profileId ? { profileId: e.profileId } : {}) }; }
   else if (intent.kind === 'file-search' && e.folder) { toolId = 'file.search'; input = { root: e.folder, query: e.fileName ?? '' }; }

@@ -22,9 +22,9 @@
 ## Still incomplete or unverified
 
 - Full browser tab automation, YouTube search and playback verification, in-app UI actions, and planning for unsupported or conditional multi-step requests.
-- File creation/deletion and full application close/window switching task coverage.
+- Chat-level confirmation for real file deletion and full application/window coverage.
 - Live microphone recognition, compatible Tamil TTS voice, and actual spoken-command test.
-- Structured encrypted memory UI, persistent reminders, watch-together/media awareness, autonomous context features, and a full end-to-end desktop acceptance pass.
+- Live private-memory panel interaction, native reminder delivery, watch-together/media awareness, autonomous context features, and a full end-to-end desktop acceptance pass.
 - Visual confirmation of every avatar animation and movement scenario in this increment.
 
 The application remains under development. No installer or Setup.exe was generated for this increment.
@@ -34,7 +34,7 @@ The application remains under development. No installer or Setup.exe was generat
 | Area | Status | Evidence and limitation |
 | --- | --- | --- |
 | Observer and VRMA startup | Implemented and live tested | Development renderer reports Observer ready and 25 valid animations. Full movement and animation visual review remains open. |
-| Native UI Automation | Partially implemented | Controlled WPF actions were verified in the previous milestone. General browser and multi-app workflows remain open. |
+| Native UI Automation | Partially implemented | Controlled WPF actions and top-level window discovery, focus and verified close pass real Windows tests. General browser and multi-app workflows remain open. |
 | Browser profiles and public URLs | Partially implemented | Profile identifiers were discovered locally. Website load, tab switching and YouTube playback have not been verified. |
 | Local files | Partially live tested | A real Electron smoke test created an approved temporary folder and file, copied, moved, renamed and recycled temporary items successfully. The full chat confirmation path, file opening and arbitrary user-approved folders remain untested. |
 | Reminders | Implemented but not fully live tested | A short reminder fired once after store restart in the controlled scheduler test. The Electron desktop notification and voice delivery path has not been observed end to end. |
@@ -56,7 +56,7 @@ Explicit `remember that ...`, `what do you remember`, `list memories`, and `forg
 | Remaining area | Status | Actual evidence and limitation |
 | --- | --- | --- |
 | Browser tabs and YouTube | Partially implemented | Local profile discovery and public URL planning exist; tab detection, channel selection and verified playback remain unimplemented. |
-| Desktop and file operations | Partially implemented | `test:phase6-files-electron` passed for temporary folder/file creation, copy, move, rename and recycle-bin deletion through actual Electron shell APIs. The task confirmation dialog and broader application/UI interaction still need end-to-end validation. |
+| Desktop and file operations | Partially implemented | `test:phase6-files-electron` passed for temporary file operations; `test:phase6-windows-electron` passed for controlled WPF window discovery, focus and close. Main-process confirmation and broader application/UI interaction still need end-to-end validation. |
 | Multi-step intelligence | Partially implemented | Sequential supported workflows and partial-result stopping pass tests. Tamil/Tanglish conditional and multi-application flows are incomplete. |
 | Local voice | Blocked by environment | No installed offline recognizer/model or confirmed microphone and Tamil voice. Routing and cancellation have regression coverage only. |
 | Reminders | Implemented but not fully live-tested | Controlled short reminder survives restart and fires once. Native notification and spoken delivery are not yet observed in the desktop app. |
@@ -69,5 +69,13 @@ Explicit `remember that ...`, `what do you remember`, `list memories`, and `forg
 After checkpoint `35c5fb7`, `npm.cmd run dev` restarted successfully. Electron reported Observer VRM 0.x, 25 valid VRMA assets, zero animation registry issues and a ready renderer scene. Existing VRM look-at/proxy and development CSP warnings remain. The private-memory buttons and dialogs were not exercised visually in this startup check.
 
 `test:phase6-files-electron` subsequently passed against a disposable directory under the Windows temporary folder. The test verified actual file and folder creation, copy, move, rename and `shell.trashItem` removal, then cleaned up its own remaining temporary directory. This calls the local skills directly; it does not prove the chat, permission or confirmation UI end to end.
+
+## Window-control and per-step confirmation increment
+
+The native helper now enumerates bounded visible top-level windows and returns process, title, handle and bounds. It can focus an exact window and close an exact window using the accessibility WindowPattern, with a verified `WM_CLOSE` fallback if UI Automation fails during teardown. It reports failure if the window remains open, including when unsaved-work confirmation may be pending. The local task layer routes listing windows, switching to a unique allow-listed application window and closing an allow-listed application window. Ambiguous or missing targets cause no action. Window titles and handles remain local.
+
+The workflow engine now binds confirmation to one specific step ID. A multi-step regression test showed that approving the first close did not authorize the second. Electron main shows another native confirmation dialog for each protected step. That dialog loop passed TypeScript/build checks and a workflow-level test; it has not yet been clicked through in the actual companion.
+
+The controlled WPF test app was discovered, focused and closed by the native helper on Windows. An intermittent UI Automation initialization error appeared on repeat runs; the exact-handle `WM_CLOSE` fallback was added and three subsequent controlled runs passed. This is evidence for the controlled window path, not every third-party application. `npm.cmd run build` passed after these changes; all Phase 2, Phase 3, Phase 5B, reminder and memory regression scripts passed. The browser, YouTube and full chat-level desktop acceptance work remains open.
 
 The project is still in development. No installer or Setup.exe was generated. Do not treat the incomplete areas as finished.

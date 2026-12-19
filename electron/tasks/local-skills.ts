@@ -24,6 +24,8 @@ export class LocalSkills {
     if (signal.aborted) throw new Error('Cancelled.');
     if (id === 'application.open') return this.open(String(input.application), signal);
     if (id === 'application.discover') return this.discover();
+    if (id === 'application.list-windows') return this.listWindows(signal);
+    if (id === 'application.switch' || id === 'application.close') return this.windowAction(String(input.application), id === 'application.close', signal);
     if (id === 'browser.open-public') return this.url(String(input.url), input.browser, input.profileId, signal);
     if (id === 'browser.discover-profiles') return this.browserProfiles(signal);
     if (id === 'reminder.list') { const reminders = this.reminders?.list() ?? []; return { verified: Boolean(this.reminders), message: reminders.length ? `Active reminders: ${reminders.map((item) => `${item.title} (${item.id}, ${new Date(item.dueAt).toLocaleString()})`).join('; ')}` : 'No active reminders.', data: { reminders } }; }
@@ -66,6 +68,35 @@ export class LocalSkills {
     }
   }
   private async discover(): Promise<SkillResult> { const installed = Object.entries(APPS).filter(([, app]) => !app.paths || app.paths.some(existsSync)).map(([name]) => name); return { verified: true, message: `Found ${installed.length} registered applications.`, data: { installed } }; }
+  private async listWindows(signal: AbortSignal): Promise<SkillResult> {
+    if (!this.automation) return { verified: false, message: 'Native UI Automation is unavailable.' };
+    const result = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'windows', maxElements: 100 }, signal);
+    const windows = Array.isArray(result.Data) ? result.Data.filter(isWindowRecord) : [];
+    const summary = windows.slice(0, 10).map((window) => `${window.process}: ${window.title.slice(0, 100)}`).join('; ');
+    return { verified: result.Ok, message: result.Ok ? `Found ${windows.length} visible top-level window(s). ${summary}${windows.length > 10 ? `; and ${windows.length - 10} more.` : ''}` : result.Message, data: { windows } };
+  }
+  private async windowAction(request: string, close: boolean, signal: AbortSignal): Promise<SkillResult> {
+    if (!this.automation) return { verified: false, message: 'Native UI Automation is unavailable.' };
+    const app = APPS[request.trim().toLowerCase()];
+    if (!app) return { verified: false, message: 'That application is not allow-listed for window control.' };
+    const result = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'windows', maxElements: 200 }, signal);
+    if (!result.Ok || !Array.isArray(result.Data)) return { verified: false, message: result.Message };
+    const expected = app.exe.replace(/\.exe$/i, '').toLowerCase();
+    const matches = result.Data.filter(isWindowRecord).filter((window) => window.process.toLowerCase() === expected);
+    if (!matches.length) return { verified: false, message: `${request} has no visible window to ${close ? 'close' : 'switch to'}.` };
+    if (matches.length !== 1) return { verified: false, message: `${request} has ${matches.length} visible windows. Select one in Windows before retrying.` };
+    const target = matches[0];
+    const acted = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: close ? 'close-window' : 'focus', handle: target.handle }, signal);
+    return { verified: acted.Ok, message: acted.Ok ? `${request} window ${close ? 'closed' : 'focused'} and verified.` : acted.Message, data: { target: { handle: target.handle, bounds: target.bounds } } };
+  }
+  private async nativeRequest(request: UiAutomationRequest, signal: AbortSignal) {
+    if (!this.automation) throw new Error('Native UI Automation is unavailable.');
+    if (signal.aborted) throw new Error('Task cancelled.');
+    const cancel = () => this.automation?.cancel(request.id);
+    signal.addEventListener('abort', cancel, { once: true });
+    try { return await this.automation.request(request); }
+    finally { signal.removeEventListener('abort', cancel); }
+  }
   private async open(request: string, signal: AbortSignal): Promise<SkillResult> { const app = APPS[request.trim().toLowerCase()]; if (!app) return { verified: false, message: 'That application is not allow-listed.' }; if (signal.aborted) throw new Error('Cancelled.'); const exe = app.paths?.find(existsSync) ?? app.exe; const started = await new Promise<boolean>((done) => { const child = execFile(exe, [], { windowsHide: true }); child.once('spawn', () => done(true)); child.once('error', () => done(false)); }); return started ? { verified: true, message: `${request} launched.` } : { verified: false, message: `${request} could not be launched.` }; }
   private async browserProfiles(signal: AbortSignal): Promise<SkillResult> {
     if (signal.aborted) throw new Error('Cancelled.');
@@ -94,4 +125,9 @@ export class LocalSkills {
   private async transfer(source: string, destination: string, settings: AppSettings, move: boolean): Promise<SkillResult> { const from = this.policy.evaluate(source, settings.allowedDirectories, 'read'); const to = this.policy.evaluate(destination, settings.allowedDirectories, 'copy'); if (!from.allowed || !from.canonicalPath) return { verified: false, message: from.reason }; if (!to.allowed || !to.canonicalPath) return { verified: false, message: to.reason }; if (existsSync(to.canonicalPath)) return { verified: false, message: 'Destination exists; overwrite is blocked.' }; if (move) await rename(from.canonicalPath, to.canonicalPath); else await copyFile(from.canonicalPath, to.canonicalPath); return { verified: existsSync(to.canonicalPath), message: `${move ? 'Moved' : 'Copied'} ${basename(to.canonicalPath)}.` }; }
 }
 function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === 'object' && !Array.isArray(value); }
+function isWindowRecord(value: unknown): value is { handle: number; process: string; title: string; bounds: { X: number; Y: number; Width: number; Height: number } } {
+  if (!isRecord(value) || !isRecord(value.bounds)) return false;
+  const bounds = value.bounds;
+  return typeof value.handle === 'number' && Number.isSafeInteger(value.handle) && value.handle > 0 && typeof value.process === 'string' && typeof value.title === 'string' && ['X', 'Y', 'Width', 'Height'].every((key) => typeof bounds[key] === 'number' && Number.isFinite(bounds[key]));
+}
 async function scan(root: string, needle: string, signal: AbortSignal, results: string[], depth: number): Promise<void> { if (depth > 5 || results.length >= 100 || signal.aborted) return; for (const entry of await readdir(root, { withFileTypes: true })) { if (signal.aborted) throw new Error('Cancelled.'); const next = join(root, entry.name); if (entry.isSymbolicLink()) continue; if (entry.isDirectory()) await scan(next, needle, signal, results, depth + 1); else if (!needle || entry.name.toLowerCase().includes(needle)) results.push(next); if (results.length >= 100) break; } }

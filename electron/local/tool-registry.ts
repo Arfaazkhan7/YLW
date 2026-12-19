@@ -28,6 +28,8 @@ const automationWindowState = (value: unknown): boolean => automationTarget(valu
 const definitions: LocalToolDefinition[] = [
   tool('application.open', 'Open approved application', 'application-control', 'low', appInput),
   tool('application.discover', 'Discover registered or running applications', 'application-control', 'low', (value) => object(value)),
+  tool('application.list-windows', 'List visible local windows', 'application-control', 'low', (value) => object(value)),
+  tool('application.switch', 'Focus a unique approved application window', 'application-control', 'low', appInput),
   tool('application.close', 'Close an application', 'application-control', 'confirmation', appInput),
   tool('browser.open-public', 'Open public website', 'browser-automation', 'low', browserOpenInput),
   tool('browser.discover-profiles', 'List local Chrome and Edge profile identifiers', 'browser-automation', 'permission', (value) => object(value)),

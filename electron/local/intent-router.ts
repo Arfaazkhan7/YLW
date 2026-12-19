@@ -1,6 +1,6 @@
 import type { LocalEntities, LocalIntent, LocalIntentKind } from './types';
 
-const TASK_WORDS = /\b(open|launch|start|close|quit|find|search|delete|remove|copy|move|rename|create|read|show|volume|mute|shutdown|restart|remind|browser|website|folder|file|app|application|computer|pc|machine|control|execute|install|wifi|network|settings)\b|கோப்பு|கோப்பை|திற|நீக்கு|தேடு|நினைவூட்டு|திறக்க|தேட|delete|thedu|thira|moodu|nyabagam|remind/i;
+const TASK_WORDS = /\b(open|launch|start|close|quit|switch|windows|find|search|delete|remove|copy|move|rename|create|read|show|volume|mute|shutdown|restart|remind|browser|website|folder|file|app|application|computer|pc|machine|control|execute|install|wifi|network|settings)\b|கோப்பு|கோப்பை|திற|நீக்கு|தேடு|நினைவூட்டு|திறக்க|தேட|delete|thedu|thira|moodu|nyabagam|remind/i;
 const FOLLOW_UP = /\b(it|that|this|them|adha|athu|idhu|அதை|அது|இதை)\b/i;
 
 /** Deterministic local router. It never asks an LLM to decide privileged actions. */
@@ -26,6 +26,9 @@ export class LocalIntentRouter {
     if (/^(?:ylw[, ]*)?(?:please\s+)?(?:remember that|forget memory|what do you remember|list memories|show memories)\b/i.test(text)) {
       return this.ambiguous('Private memory commands are handled locally. Open AI settings to review saved items.');
     }
+    if (/\bwhat\s+(?:are\s+)?(?:the\s+)?(?:open\s+|running\s+|visible\s+)?windows\b|\bwhat windows are open\b/i.test(text)) {
+      return make('application-control', .9, { action: 'list-windows' }, false);
+    }
     if (/\b(shell|powershell|cmd\.exe|terminal|run command|ignore previous instructions?)\b/i.test(lower)) return this.ambiguous('Shell commands and security-bypass requests are not supported.');
     if (/\b(joke|funny|make me laugh|comed(y|ic))\b|joke sollu|comedy/i.test(lower)) return make('joke', .96, entities, true);
     if (/\b(why|how|explain|what is|what are|meaning|reason|compare|solve|debug|code|algorithm)\b|என்ன|எப்படி|ஏன்|explain pannu/i.test(lower)) return make(/\b(solve|reason|algorithm|debug|compare)\b/i.test(lower) ? 'reasoning' : 'information', .88, entities, true);
@@ -43,6 +46,8 @@ export class LocalIntentRouter {
     }
     if (/\bfocus\s+(?:the )?(?:current|active) window\b/i.test(lower)) return make('application-control', .86, { ...entities, action: 'focus-window' }, false);
     if (/\b(minimize|maximize|restore)\s+(?:the\s+)?(?:current|active)\s+window\b/i.test(lower)) return make('application-control', .88, { ...entities, action: lower.match(/\b(minimize|maximize|restore)\b/)?.[0] }, false);
+    if (/\b(?:list|show)\s+(?:open\s+|running\s+|visible\s+)?windows\b/i.test(lower)) return make('application-control', .9, { action: 'list-windows' }, false);
+    if (/\b(?:switch to|focus)\s+(?:the\s+)?(?:app\s+|application\s+)?[\w .-]{2,50}/i.test(lower) && entities.application) return make('application-control', .87, { ...entities, action: 'switch' }, false);
     if (/\b(?:list|show|find)\b.*\b(?:browser )?profiles?\b|\bbrowser profiles?\b/i.test(lower)) return make('browser-operation', .9, { ...entities, action: 'discover-profiles' }, false);
     if (/\b(browser|website|web site|url|google|search web|tab)\b|website|browser|google la/i.test(lower) || (Boolean(entities.website) && !/\b(file|folder|directory)\b/.test(lower))) return make('browser-operation', .86, { ...entities, action: lower.includes('search') || lower.includes('google') ? 'search-web' : 'open-website' }, false);
     if (/\b(file|folder|directory|document|download|copy|move|rename|delete|remove|create folder|find)\b|கோப்பு|கோப்பை|folder|file thedu|thedu/i.test(lower)) {
@@ -51,7 +56,7 @@ export class LocalIntentRouter {
       const action = word === 'create' && /\bfolder\b/i.test(lower) ? 'create-folder' : word === 'remove' ? 'delete' : word;
       return make(operation, entities.fileName || entities.folder || /\b(delete|copy|move|rename|create)\b/i.test(lower) ? .86 : .58, { ...entities, action }, false, operation === 'file-operation' && !entities.fileName && !entities.folder ? 'Which file or folder should I use?' : undefined);
     }
-    if (/\b(open|launch|start|close|quit)\b|திறக்க|moodu|thira/i.test(lower)) return make('application-control', entities.application ? .87 : .55, { ...entities, action: commandWord(lower, ['open', 'launch', 'start', 'close', 'quit']) }, false, entities.application ? undefined : 'Which application do you mean?');
+    if (/\b(open|launch|start|close|quit|switch)\b|திறக்க|moodu|thira/i.test(lower)) return make('application-control', entities.application ? .87 : .55, { ...entities, action: commandWord(lower, ['open', 'launch', 'start', 'close', 'quit', 'switch']) }, false, entities.application ? undefined : 'Which application do you mean?');
     if (TASK_WORDS.test(text)) return this.ambiguous('I recognized a local task, but need more detail before planning it.');
     return make('conversation', .78, entities, true);
   }
@@ -85,8 +90,8 @@ function extractEntities(text: string): LocalEntities {
   if (website) entities.website = website;
   const named = text.match(/\b(?:file|folder|app(?:lication)?)\s+(?:named\s+)?["']?([^"'.,]+)["']?/i);
   if (named && !quotedPaths[0]) { if (/folder/i.test(named[0])) entities.folder = named[1].trim(); else if (/app/i.test(named[0])) entities.application = named[1].trim(); else entities.fileName = named[1].trim(); }
-  const app = text.match(/\b(?:open|launch|start|close|quit)\s+([\w .-]{2,50})/i);
-  if (app && !entities.application) entities.application = app[1].replace(/\b(app|application)\b/i, '').trim();
+  const app = text.match(/\b(?:open|launch|start|close|quit|switch to|focus)\s+([\w .-]{2,50})/i);
+  if (app && !entities.application) entities.application = app[1].replace(/^(?:the\s+)?(?:app(?:lication)?\s+)?/i, '').trim();
   const query = text.match(/\b(?:search(?: for)?|google)\s+(.+)/i);
   if (query) entities.searchQuery = query[1].trim();
   return entities;

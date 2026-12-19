@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { execFile, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 
-export type UiAutomationOperation = 'foreground' | 'controls' | 'focus' | 'invoke' | 'set-value' | 'scroll' | 'select-tab' | 'window-state';
+export type UiAutomationOperation = 'foreground' | 'windows' | 'controls' | 'focus' | 'close-window' | 'invoke' | 'set-value' | 'scroll' | 'select-tab' | 'window-state';
 export type UiAutomationTarget = { automationId?: string; name?: string; controlType?: 'button' | 'checkbox' | 'edit' | 'hyperlink' | 'listitem' | 'menuitem' | 'tabitem' | 'window' };
 export type UiAutomationVerification = { target: UiAutomationTarget; name?: string; value?: string; selected?: boolean };
 export type UiAutomationRequest = { id: string; operation: UiAutomationOperation; handle?: number; maxElements?: number; target?: UiAutomationTarget; text?: string; direction?: 'up' | 'down' | 'left' | 'right'; amount?: 'small' | 'large'; windowState?: 'minimize' | 'maximize' | 'normal'; verification?: UiAutomationVerification };
@@ -31,10 +31,11 @@ function validate(value: unknown): UiAutomationRequest {
   if (!isObject(value)) throw new Error('Invalid UI Automation request.');
   const x = value;
   if (typeof x.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(x.id)) throw new Error('Invalid request identifier.');
-  if (!['foreground', 'controls', 'focus', 'invoke', 'set-value', 'scroll', 'select-tab', 'window-state'].includes(String(x.operation))) throw new Error('Unsupported UI Automation operation.');
+  if (!['foreground', 'windows', 'controls', 'focus', 'close-window', 'invoke', 'set-value', 'scroll', 'select-tab', 'window-state'].includes(String(x.operation))) throw new Error('Unsupported UI Automation operation.');
   if (x.handle !== undefined && (!isSafePositiveInteger(x.handle))) throw new Error('Invalid window handle.');
   if (x.maxElements !== undefined && (!isSafePositiveInteger(x.maxElements) || x.maxElements > 200)) throw new Error('Invalid maximum control count.');
   const operation = x.operation as UiAutomationOperation;
+  if (operation === 'close-window' && !isSafePositiveInteger(x.handle)) throw new Error('Window close requires an explicit handle.');
   const target = x.target === undefined ? undefined : validateTarget(x.target);
   if (['invoke', 'set-value', 'select-tab', 'window-state'].includes(operation) && !target) throw new Error('This operation requires a structured control target.');
   if (x.text !== undefined && (typeof x.text !== 'string' || x.text.length > 2_000)) throw new Error('Invalid text entry.');
