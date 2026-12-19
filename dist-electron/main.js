@@ -14,6 +14,7 @@ const ipc_guard_1 = require("./local/ipc-guard");
 const local_skills_1 = require("./tasks/local-skills");
 const workflow_engine_1 = require("./tasks/workflow-engine");
 const reminder_store_1 = require("./tasks/reminder-store");
+const private_memory_1 = require("./memory/private-memory");
 const coordinate_engine_1 = require("./spatial/coordinate-engine");
 const interaction_controller_1 = require("./spatial/interaction-controller");
 const local_recognizer_1 = require("./voice/local-recognizer");
@@ -39,6 +40,7 @@ let recognitionController;
 let registeredPushToTalkShortcut;
 let uiAutomation;
 let reminders;
+let privateMemory;
 const pendingTaskConfirmations = new Set();
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
@@ -78,6 +80,11 @@ electron_1.app.whenReady().then(() => {
     settings = new settings_1.SettingsStore();
     aiSecrets = new secret_store_1.AiSecretStore();
     aiBrain = new cloud_brain_1.CloudBrain(settings, aiSecrets);
+    privateMemory = new private_memory_1.PrivateMemoryStore((0, node_path_1.join)(electron_1.app.getPath('userData'), 'ylw-private-memory.json'), {
+        available: () => electron_1.safeStorage.isEncryptionAvailable(),
+        encrypt: (plain) => electron_1.safeStorage.encryptString(plain),
+        decrypt: (ciphertext) => electron_1.safeStorage.decryptString(ciphertext),
+    });
     localRouter = new intent_router_1.LocalIntentRouter();
     securityEngine = new security_engine_1.SecurityEngine();
     filesystemPolicy = new filesystem_policy_1.RestrictedFilesystemPolicy();
@@ -273,6 +280,56 @@ function registerIpc() {
         aiBrain.clearLongTermMemory();
         return { ok: true };
     });
+    electron_1.ipcMain.handle('memory:list', (event) => { assertTrustedSender(event); return privateMemory.list(); });
+    electron_1.ipcMain.handle('memory:add', (event, text) => {
+        assertTrustedSender(event);
+        if (!settings.get().longTermMemoryEnabled)
+            throw new Error('Enable local long-term memory first.');
+        return privateMemory.add(text);
+    });
+    electron_1.ipcMain.handle('memory:edit', (event, id, text) => { assertTrustedSender(event); return privateMemory.edit(id, text); });
+    electron_1.ipcMain.handle('memory:delete', (event, id) => { assertTrustedSender(event); return privateMemory.delete(id); });
+    electron_1.ipcMain.handle('memory:clear', async (event) => {
+        assertTrustedSender(event);
+        const owner = companion.get();
+        const options = { type: 'warning', title: 'Clear private memory', message: 'Delete every saved private memory item?', detail: 'This cannot be undone.', buttons: ['Cancel', 'Delete all'], defaultId: 0, cancelId: 0, noLink: true };
+        const choice = owner ? await electron_1.dialog.showMessageBox(owner, options) : await electron_1.dialog.showMessageBox(options);
+        if (choice.response !== 1)
+            return { ok: false };
+        privateMemory.clear();
+        return { ok: true };
+    });
+    electron_1.ipcMain.handle('memory:export', async (event) => {
+        assertTrustedSender(event);
+        const owner = companion.get();
+        const options = { title: 'Export private memory as readable JSON', defaultPath: 'ylw-private-memory-export.json', filters: [{ name: 'JSON', extensions: ['json'] }] };
+        const choice = owner ? await electron_1.dialog.showSaveDialog(owner, options) : await electron_1.dialog.showSaveDialog(options);
+        if (choice.canceled || !choice.filePath)
+            return { ok: false };
+        (0, node_fs_1.writeFileSync)(choice.filePath, privateMemory.exportJson(), 'utf8');
+        return { ok: true };
+    });
+    electron_1.ipcMain.handle('memory:command', (event, raw) => {
+        assertTrustedSender(event);
+        if (typeof raw !== 'string' || raw.length > 1000)
+            return { handled: false };
+        const text = raw.trim();
+        const remember = text.match(/^(?:ylw[, ]*)?(?:please\s+)?remember that\s+(.+)$/i);
+        if (remember) {
+            if (!settings.get().longTermMemoryEnabled)
+                return { handled: true, reply: 'Enable local long-term memory in AI settings first.' };
+            const item = privateMemory.add(remember[1]);
+            return { handled: true, reply: `I saved that locally. Memory ID: ${item.id}` };
+        }
+        if (/^(?:ylw[, ]*)?(?:what do you remember|list memories|show memories)\??$/i.test(text)) {
+            const items = privateMemory.list();
+            return { handled: true, reply: items.length ? items.map((item) => `${item.id}: ${item.text}`).join('\n') : 'I have no saved private memory items.' };
+        }
+        const forget = text.match(/^(?:ylw[, ]*)?forget memory\s+([0-9a-f-]{36})$/i);
+        if (forget)
+            return { handled: true, reply: privateMemory.delete(forget[1]) ? 'I removed that private memory item.' : 'That memory ID was not found.' };
+        return { handled: false };
+    });
     electron_1.ipcMain.on('ai:cancel', (event, id) => { if (isTrustedSender(event))
         aiBrain.cancel(id); });
     electron_1.ipcMain.handle('ai:chat', async (event, input) => {
@@ -337,7 +394,9 @@ function registerIpc() {
             type: 'warning',
             title: 'Confirm local action',
             message: `Allow YLW to perform ${step.toolId}?`,
-            detail: 'This action affects your computer. Review the requested action before continuing.',
+            detail: step.toolId === 'file.delete' && typeof step.input.path === 'string'
+                ? `Move this approved item to the recycle bin?\n${step.input.path}`
+                : `This action affects your computer. Requested tool: ${step.toolId}.`,
             buttons: ['Cancel', 'Allow once'],
             defaultId: 0,
             cancelId: 0,

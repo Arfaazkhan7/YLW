@@ -23,6 +23,9 @@ export class LocalIntentRouter {
   private classifyStep(text: string): LocalIntent {
     const lower = text.toLowerCase();
     const entities = extractEntities(text);
+    if (/^(?:ylw[, ]*)?(?:please\s+)?(?:remember that|forget memory|what do you remember|list memories|show memories)\b/i.test(text)) {
+      return this.ambiguous('Private memory commands are handled locally. Open AI settings to review saved items.');
+    }
     if (/\b(shell|powershell|cmd\.exe|terminal|run command|ignore previous instructions?)\b/i.test(lower)) return this.ambiguous('Shell commands and security-bypass requests are not supported.');
     if (/\b(joke|funny|make me laugh|comed(y|ic))\b|joke sollu|comedy/i.test(lower)) return make('joke', .96, entities, true);
     if (/\b(why|how|explain|what is|what are|meaning|reason|compare|solve|debug|code|algorithm)\b|என்ன|எப்படி|ஏன்|explain pannu/i.test(lower)) return make(/\b(solve|reason|algorithm|debug|compare)\b/i.test(lower) ? 'reasoning' : 'information', .88, entities, true);

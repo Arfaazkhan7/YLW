@@ -32,6 +32,7 @@ const api = {
         },
     },
     local: {
+        // Private memory is accessible only through validated main-process IPC.
         route: (text) => electron_1.ipcRenderer.invoke('local:route', text),
         tools: () => electron_1.ipcRenderer.invoke('local:tools'),
         mockTool: (id, input) => electron_1.ipcRenderer.invoke('local:mock-tool', id, input),
@@ -39,6 +40,15 @@ const api = {
         emergencyStop: () => electron_1.ipcRenderer.invoke('local:emergency-stop'),
         clearEmergencyStop: () => electron_1.ipcRenderer.invoke('local:clear-emergency-stop'),
         checkPath: (path, operation) => electron_1.ipcRenderer.invoke('local:check-path', path, operation),
+    },
+    memory: {
+        list: () => electron_1.ipcRenderer.invoke('memory:list'),
+        add: (text) => electron_1.ipcRenderer.invoke('memory:add', text),
+        edit: (id, text) => electron_1.ipcRenderer.invoke('memory:edit', id, text),
+        delete: (id) => electron_1.ipcRenderer.invoke('memory:delete', id),
+        clear: () => electron_1.ipcRenderer.invoke('memory:clear'),
+        export: () => electron_1.ipcRenderer.invoke('memory:export'),
+        command: (text) => electron_1.ipcRenderer.invoke('memory:command', text),
     },
     privacy: {
         chooseDirectory: () => electron_1.ipcRenderer.invoke('privacy:choose-directory'),

@@ -9,6 +9,7 @@ import {
   net,
   Notification,
   protocol,
+  safeStorage,
   Tray,
 } from 'electron';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -24,6 +25,7 @@ import { isTrustedIpcSender } from './local/ipc-guard';
 import { LocalSkills } from './tasks/local-skills';
 import { WorkflowEngine } from './tasks/workflow-engine';
 import { ReminderStore } from './tasks/reminder-store';
+import { PrivateMemoryStore } from './memory/private-memory';
 import { SpatialCoordinateEngine } from './spatial/coordinate-engine';
 import { LocalInteractionController } from './spatial/interaction-controller';
 import { LocalRecognizer } from './voice/local-recognizer';
@@ -50,6 +52,7 @@ let recognitionController: AbortController | undefined;
 let registeredPushToTalkShortcut: string | undefined;
 let uiAutomation: UiAutomationService;
 let reminders: ReminderStore;
+let privateMemory: PrivateMemoryStore;
 const pendingTaskConfirmations = new Set<string>();
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
@@ -94,6 +97,11 @@ app.whenReady().then(() => {
   settings = new SettingsStore();
   aiSecrets = new AiSecretStore();
   aiBrain = new AiBrain(settings, aiSecrets);
+  privateMemory = new PrivateMemoryStore(join(app.getPath('userData'), 'ylw-private-memory.json'), {
+    available: () => safeStorage.isEncryptionAvailable(),
+    encrypt: (plain) => safeStorage.encryptString(plain),
+    decrypt: (ciphertext) => safeStorage.decryptString(ciphertext),
+  });
   localRouter = new LocalIntentRouter();
   securityEngine = new SecurityEngine();
   filesystemPolicy = new RestrictedFilesystemPolicy();
@@ -279,6 +287,49 @@ function registerIpc(): void {
     assertTrustedSender(event);
     aiBrain.clearLongTermMemory();
     return { ok: true };
+  });
+  ipcMain.handle('memory:list', (event) => { assertTrustedSender(event); return privateMemory.list(); });
+  ipcMain.handle('memory:add', (event, text: unknown) => {
+    assertTrustedSender(event);
+    if (!settings.get().longTermMemoryEnabled) throw new Error('Enable local long-term memory first.');
+    return privateMemory.add(text);
+  });
+  ipcMain.handle('memory:edit', (event, id: unknown, text: unknown) => { assertTrustedSender(event); return privateMemory.edit(id, text); });
+  ipcMain.handle('memory:delete', (event, id: unknown) => { assertTrustedSender(event); return privateMemory.delete(id); });
+  ipcMain.handle('memory:clear', async (event) => {
+    assertTrustedSender(event);
+    const owner = companion.get();
+    const options = { type: 'warning' as const, title: 'Clear private memory', message: 'Delete every saved private memory item?', detail: 'This cannot be undone.', buttons: ['Cancel', 'Delete all'], defaultId: 0, cancelId: 0, noLink: true };
+    const choice = owner ? await dialog.showMessageBox(owner, options) : await dialog.showMessageBox(options);
+    if (choice.response !== 1) return { ok: false };
+    privateMemory.clear(); return { ok: true };
+  });
+  ipcMain.handle('memory:export', async (event) => {
+    assertTrustedSender(event);
+    const owner = companion.get();
+    const options = { title: 'Export private memory as readable JSON', defaultPath: 'ylw-private-memory-export.json', filters: [{ name: 'JSON', extensions: ['json'] }] };
+    const choice = owner ? await dialog.showSaveDialog(owner, options) : await dialog.showSaveDialog(options);
+    if (choice.canceled || !choice.filePath) return { ok: false };
+    writeFileSync(choice.filePath, privateMemory.exportJson(), 'utf8');
+    return { ok: true };
+  });
+  ipcMain.handle('memory:command', (event, raw: unknown) => {
+    assertTrustedSender(event);
+    if (typeof raw !== 'string' || raw.length > 1000) return { handled: false };
+    const text = raw.trim();
+    const remember = text.match(/^(?:ylw[, ]*)?(?:please\s+)?remember that\s+(.+)$/i);
+    if (remember) {
+      if (!settings.get().longTermMemoryEnabled) return { handled: true, reply: 'Enable local long-term memory in AI settings first.' };
+      const item = privateMemory.add(remember[1]);
+      return { handled: true, reply: `I saved that locally. Memory ID: ${item.id}` };
+    }
+    if (/^(?:ylw[, ]*)?(?:what do you remember|list memories|show memories)\??$/i.test(text)) {
+      const items = privateMemory.list();
+      return { handled: true, reply: items.length ? items.map((item) => `${item.id}: ${item.text}`).join('\n') : 'I have no saved private memory items.' };
+    }
+    const forget = text.match(/^(?:ylw[, ]*)?forget memory\s+([0-9a-f-]{36})$/i);
+    if (forget) return { handled: true, reply: privateMemory.delete(forget[1]) ? 'I removed that private memory item.' : 'That memory ID was not found.' };
+    return { handled: false };
   });
   ipcMain.on('ai:cancel', (event, id: unknown) => { if (isTrustedSender(event)) aiBrain.cancel(id); });
   ipcMain.handle('ai:chat', async (event, input: unknown) => {

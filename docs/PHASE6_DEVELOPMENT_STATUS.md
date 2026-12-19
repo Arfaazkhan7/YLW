@@ -39,8 +39,31 @@ The application remains under development. No installer or Setup.exe was generat
 | Local files | Implemented but not fully live tested | Search/read/copy and no-overwrite creation passed controlled local tests. Opening and recycle-bin deletion are wired with approved-root policy; live Electron deletion test is still open. |
 | Reminders | Implemented but not fully live tested | A short reminder fired once after store restart in the controlled scheduler test. The Electron desktop notification and voice delivery path has not been observed end to end. |
 | Local voice | Blocked by environment | No configured whisper.cpp executable/model or confirmed microphone result. Speech-to-task routing and local TTS are wired; actual English/Tamil/mixed recognition remains untested. |
-| Long-term conversation memory | Partially implemented | New writes use Electron Windows secure storage when available; legacy plaintext JSON is migrated on read. Review, editing, export and personal preference memory UI are still missing. |
+| Long-term conversation memory | Partially implemented | New writes use Electron Windows secure storage when available; legacy plaintext JSON is migrated on read. A separate private fact store now supports review, editing and export; the private store passed an actual Electron Windows protected-storage round trip. |
 | Watch-together and media awareness | Not implemented | No verified playback state or media controls. |
 | Autonomous context behaviour | Partially implemented | Existing idle and startup routines work; active-window, break suggestion and watch-together behaviour remain open. |
 
 Additional checks: `test:phase6-reminders` passed; Phase 2, Phase 3 and Phase 5B regressions, TypeScript check, and `npm.cmd run build` passed after these changes. No final installer work was performed.
+
+## Structured private memory increment
+
+Checkpoint before this increment: `95a33c3`. The current changes add a separate structured private memory store under Electron user data. The store uses Electron `safeStorage` on Windows and refuses reads or writes when protected storage is unavailable. It retains at most 100 user-approved facts and writes ciphertext atomically. Existing encrypted conversation history remains separate and is never supplied as cloud context.
+
+Explicit `remember that ...`, `what do you remember`, `list memories`, and `forget memory <ID>` chat commands are handled locally before task planning or cloud chat. The local intent router also blocks these phrases from cloud fallback. The AI settings panel now has review, add, edit, individual delete, confirmed clear-all, and user-selected readable JSON export controls. The exported file is intentionally unencrypted, so the user chooses its destination in a native save dialog.
+
+`test:phase6-memory` passed: encrypted persistence across store instances, edit/delete/clear/export, rejection without secure storage, corrupt-file preservation, and private-command cloud blocking. `test:phase6-memory-electron` passed against Electron's actual Windows `safeStorage` API: temporary encrypted write, reload, deletion and no plaintext on disk. `npm.cmd run build` passed without generating an installer. Phase 2, Phase 3, Phase 5B, reminder, and memory regression scripts passed against that build. The visible memory panel, native dialogs and renderer bridge still need an interactive end-to-end test before marking them fully live-tested.
+
+| Remaining area | Status | Actual evidence and limitation |
+| --- | --- | --- |
+| Browser tabs and YouTube | Partially implemented | Local profile discovery and public URL planning exist; tab detection, channel selection and verified playback remain unimplemented. |
+| Desktop and file operations | Partially implemented | Controlled file policy and skills tests pass. General live application close, window switching, UI element interaction and recycle-bin deletion need end-to-end validation. |
+| Multi-step intelligence | Partially implemented | Sequential supported workflows and partial-result stopping pass tests. Tamil/Tanglish conditional and multi-application flows are incomplete. |
+| Local voice | Blocked by environment | No installed offline recognizer/model or confirmed microphone and Tamil voice. Routing and cancellation have regression coverage only. |
+| Reminders | Implemented but not fully live-tested | Controlled short reminder survives restart and fires once. Native notification and spoken delivery are not yet observed in the desktop app. |
+| Private memory | Implemented but not fully live-tested | Encrypted store passed a real Electron Windows protected-storage round trip. Renderer controls, native dialog and readable export still need live interaction checks. |
+| Media awareness and watch-together | Not implemented | No verified media state, title or watch-together response. |
+| Autonomous context behaviour | Partially implemented | Startup and idle routines exist. Window-aware comments, break suggestions and user inactivity rules remain open. |
+| Observer visual behaviour | Partially validated | Observer and 25 VRMA assets loaded in the dev renderer. Complete animation and motion visual acceptance has not been performed. |
+| Settings and offline operation | Partially validated | Existing settings and new memory controls compile. Individual live UI and offline acceptance checks remain open. |
+
+The project is still in development. No installer or Setup.exe was generated. Do not treat the incomplete areas as finished.

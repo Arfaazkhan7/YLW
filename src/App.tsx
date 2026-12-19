@@ -38,6 +38,10 @@ export default function App() {
   const [localActivity, setLocalActivity] = useState<YlwActivityRecord[]>([]);
   const [aiStatus, setAiStatus] = useState<YlwAiStatus | null>(null);
   const [aiNotice, setAiNotice] = useState('');
+  const [memoryItems, setMemoryItems] = useState<YlwMemoryItem[]>([]);
+  const [memoryDraft, setMemoryDraft] = useState('');
+  const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
+  const [memoryVisible, setMemoryVisible] = useState(false);
   const [geminiKey, setGeminiKey] = useState('');
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [recognizerNotice, setRecognizerNotice] = useState('');
@@ -420,7 +424,9 @@ export default function App() {
     setChatText('');
     setChatBusy(true);
     setChatMessages((previous) => [...previous.slice(-9), { id: `${id}_user`, role: 'user', text }, { id, role: 'assistant', text: '' }]);
-    void window.ylw.tasks.plan(text).then(async (task) => {
+    void window.ylw.memory.command(text).then(async (memoryResult) => {
+      if (memoryResult.handled) return { id, reply: memoryResult.reply ?? '', emotion: 'neutral' as const, intent: 'conversation' as const };
+      const task = await window.ylw.tasks.plan(text);
       if (activeChatRequest.current !== id) return null;
       if (task.status !== 'unsupported') {
         activeLocalTask.current = task.id;
@@ -478,6 +484,17 @@ export default function App() {
   const testGeminiBackup = () => {
     setAiNotice('Testing Gemini backup…');
     void window.ylw.ai.testGeminiBackup().then((result) => setAiNotice(result.message)).catch(() => setAiNotice('Gemini backup test failed.'));
+  };
+  const refreshPrivateMemory = () => {
+    void window.ylw.memory.list().then((items) => { setMemoryItems(items); setMemoryVisible(true); setAiNotice('Private memory is stored locally with Windows protected storage.'); })
+      .catch((error: unknown) => setAiNotice(readableAiError(error)));
+  };
+  const savePrivateMemory = () => {
+    const value = memoryDraft.trim();
+    if (!value) { setAiNotice('Enter a memory to save.'); return; }
+    const request = editingMemoryId ? window.ylw.memory.edit(editingMemoryId, value) : window.ylw.memory.add(value);
+    void request.then(() => { setMemoryDraft(''); setEditingMemoryId(null); refreshPrivateMemory(); })
+      .catch((error: unknown) => setAiNotice(readableAiError(error)));
   };
   const openPrivacyDashboard = () => {
     setSettingsOpen(false);
@@ -645,7 +662,16 @@ export default function App() {
             <button onClick={saveGeminiKey}>{geminiKey ? 'Save key' : 'Remove key'}</button>
           </div>
           <div className="ai-settings-actions"><button onClick={testAiConnection}>Test connection</button><button onClick={() => { void window.ylw.ai.clearHistory(); setChatMessages([]); setAiNotice('Conversation context cleared.'); }}>Clear chat</button></div>
-          <div className="ai-settings-actions"><button onClick={testGeminiBackup}>Test Gemini backup</button><button onClick={() => { void window.ylw.ai.clearMemory(); setAiNotice('Local long-term memory cleared.'); }}>Clear local memory</button></div>
+          <div className="ai-settings-actions"><button onClick={testGeminiBackup}>Test Gemini backup</button><button onClick={() => { void window.ylw.ai.clearMemory().then(() => setAiNotice('Local conversation memory cleared.')); }}>Clear conversation memory</button></div>
+          <div className="ai-settings-actions"><button onClick={refreshPrivateMemory}>{memoryVisible ? 'Refresh private memory' : 'Review private memory'}</button><button onClick={() => { void window.ylw.memory.export().then((result) => setAiNotice(result.ok ? 'Private memory exported to the file you selected.' : 'Export cancelled.')).catch((error: unknown) => setAiNotice(readableAiError(error))); }}>Export</button><button onClick={() => { void window.ylw.memory.clear().then((result) => { if (result.ok) refreshPrivateMemory(); }).catch((error: unknown) => setAiNotice(readableAiError(error))); }}>Clear all</button></div>
+          {memoryVisible && <div className="private-memory-list" aria-label="Private memory review">
+            {memoryItems.length ? memoryItems.map((item) => <div className="private-memory-item" key={item.id}>
+              <span>{item.text}</span>
+              <div className="ai-settings-actions"><button onClick={() => { setEditingMemoryId(item.id); setMemoryDraft(item.text); }}>Edit</button><button onClick={() => { void window.ylw.memory.delete(item.id).then(refreshPrivateMemory).catch((error: unknown) => setAiNotice(readableAiError(error))); }}>Delete</button></div>
+            </div>) : <em>No saved private memories.</em>}
+            <label>{editingMemoryId ? 'Edit memory' : 'Add private memory'}<input value={memoryDraft} maxLength={500} onChange={(event) => setMemoryDraft(event.target.value)} /></label>
+            <div className="ai-settings-actions"><button onClick={savePrivateMemory}>{editingMemoryId ? 'Save edit' : 'Remember'}</button></div>
+          </div>}
           <p>{aiNotice || 'Cloud chats are sent to Vireonix. Its free service may retain submitted conversations and use chat traces for improvement. Local memory never leaves this PC; sensitive or local data is blocked.'}</p>
         </section>
       )}

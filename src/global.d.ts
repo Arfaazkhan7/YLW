@@ -37,6 +37,15 @@ declare global {
         clearEmergencyStop: () => Promise<{ ok: boolean }>;
         checkPath: (path: string, operation: string) => Promise<{ allowed: boolean; canonicalPath?: string; reason: string }>;
       };
+      memory: {
+        list: () => Promise<YlwMemoryItem[]>;
+        add: (text: string) => Promise<YlwMemoryItem>;
+        edit: (id: string, text: string) => Promise<YlwMemoryItem>;
+        delete: (id: string) => Promise<boolean>;
+        clear: () => Promise<{ ok: boolean }>;
+        export: () => Promise<{ ok: boolean }>;
+        command: (text: string) => Promise<{ handled: boolean; reply?: string }>;
+      };
       privacy: { chooseDirectory: () => Promise<string | null>; };
       tasks: {
         plan: (text: string) => Promise<YlwTask>;
@@ -143,6 +152,7 @@ declare global {
   type YlwAiStatus = { provider: 'vireonix' | 'gemini'; model: string; geminiBackupEnabled: boolean; geminiKeyConfigured: boolean; secureStorageAvailable: boolean };
   type YlwAiConnectionResult = { ok: boolean; message: string; models?: string[]; backupAvailable: boolean; geminiKeyConfigured: boolean; secureStorageAvailable: boolean };
   type YlwAiStream = { id: string; delta: string };
+  type YlwMemoryItem = { id: string; text: string; createdAt: number; updatedAt: number };
   type YlwLocalIntent = { kind: string; confidence: number; entities: Record<string, string | undefined>; steps: Array<{ action: string; entities: Record<string, string | undefined> }>; cloudAllowed: boolean; clarification?: string };
   type YlwLocalTool = { id: string; title: string; permission: string; risk: string; timeoutMs: number; cancellable: boolean };
   type YlwPolicyDecision = { allowed: boolean; requiresConfirmation: boolean; reason: string; risk: string };
