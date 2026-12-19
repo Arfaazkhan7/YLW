@@ -20,6 +20,10 @@ class CompanionWindow {
     autoPaused = false;
     movingAutomatically = false;
     previousAutoStep = 0;
+    autoPositionX = 0;
+    autoPositionY = 0;
+    persistTimer;
+    visualTestTimer;
     walkState = { phase: 'IDLE', direction: null, sequence: 0 };
     constructor(settings, onWalkState) {
         this.settings = settings;
@@ -53,8 +57,16 @@ class CompanionWindow {
         this.window.removeMenu();
         this.window.loadURL(url);
         this.window.on('moved', () => { if (!this.movingAutomatically)
-            this.persistBounds(); });
-        this.window.on('closed', () => { this.stopAutonomousWalking(); this.window = null; });
+            this.schedulePersistBounds(); });
+        this.window.on('closed', () => {
+            this.stopAutonomousWalking();
+            if (this.persistTimer)
+                clearTimeout(this.persistTimer);
+            if (this.visualTestTimer)
+                clearInterval(this.visualTestTimer);
+            this.persistTimer = undefined;
+            this.window = null;
+        });
         electron_1.screen.on('display-metrics-changed', () => this.ensureVisible());
         electron_1.screen.on('display-removed', () => this.ensureVisible());
         this.setAutonomousWalking(this.settings.get().autonomousWalking);
@@ -93,8 +105,12 @@ class CompanionWindow {
         if (!this.window || this.settings.get().clickThrough)
             return;
         const current = this.window.getBounds();
-        const proposed = { ...current, x: current.x + Math.round(deltaX), y: current.y + Math.round(deltaY) };
-        this.window.setBounds(this.clampBounds(proposed));
+        const proposed = this.clampBounds({
+            ...current,
+            x: current.x + deltaX,
+            y: current.y + deltaY,
+        });
+        this.setPositionIfChanged(proposed.x, proposed.y);
     }
     setAutonomousWalking(enabled) {
         this.stopAutonomousWalking();
@@ -135,8 +151,49 @@ class CompanionWindow {
         const distance = Math.min(240, direction === 'LEFT' ? current.x - minimum : maximum - current.x);
         if (distance < 8)
             return;
+        this.autoPositionX = current.x;
+        this.autoPositionY = current.y;
         this.autoDestination = current.x + (direction === 'LEFT' ? -distance : distance);
         this.emitWalkState('TURNING', direction);
+    }
+    /** Development-only physical movement checks for transparent-window stability. */
+    runVisualMovementTest(mode) {
+        if (!this.window || !this.window.isVisible())
+            return;
+        this.stopAutonomousWalking();
+        if (this.visualTestTimer)
+            clearInterval(this.visualTestTimer);
+        if (mode === 'drag')
+            this.setAutonomousPaused(true);
+        const start = this.window.getBounds();
+        const distance = Math.min(180, Math.max(60, Math.floor(start.width / 2)));
+        const duration = 7000;
+        const started = Date.now();
+        let previousX = start.x;
+        console.info(`[YLW] Visual movement test started: ${mode}.`);
+        this.visualTestTimer = setInterval(() => {
+            if (!this.window || this.window.isDestroyed())
+                return;
+            const progress = Math.min(1, (Date.now() - started) / duration);
+            const x = start.x + Math.round(Math.sin(progress * Math.PI * 2) * distance);
+            if (mode === 'drag')
+                this.moveBy(x - previousX, 0);
+            else {
+                this.movingAutomatically = true;
+                this.setPositionIfChanged(x, start.y);
+                this.movingAutomatically = false;
+            }
+            previousX = x;
+            if (progress < 1)
+                return;
+            clearInterval(this.visualTestTimer);
+            this.visualTestTimer = undefined;
+            if (mode === 'drag')
+                this.moveBy(start.x - previousX, 0);
+            else
+                this.setPositionIfChanged(start.x, start.y);
+            console.info(`[YLW] Visual movement test completed: ${mode}.`);
+        }, 32);
     }
     setClickThrough(enabled) {
         this.window?.setIgnoreMouseEvents(enabled, { forward: true });
@@ -176,6 +233,8 @@ class CompanionWindow {
                 : minX + Math.round(Math.random() * (maxX - minX));
         if (Math.abs(destination - current.x) < 140)
             destination = destination < (minX + maxX) / 2 ? maxX : minX;
+        this.autoPositionX = current.x;
+        this.autoPositionY = current.y;
         this.autoDestination = destination;
         const direction = destination < current.x ? 'LEFT' : 'RIGHT';
         // Intentionally do not move the BrowserWindow here. The renderer sends an
@@ -187,20 +246,15 @@ class CompanionWindow {
             this.finishAutonomousWalk();
             return;
         }
-        const current = this.window.getBounds();
-        const direction = this.autoDestination < current.x ? -1 : 1;
+        const direction = this.autoDestination < this.autoPositionX ? -1 : 1;
         const now = Date.now();
         const elapsed = Math.min(0.08, Math.max(0.001, (now - this.previousAutoStep) / 1000));
         this.previousAutoStep = now;
-        const nextX = current.x + direction * WALK_PIXELS_PER_SECOND * elapsed;
+        const nextX = this.autoPositionX + direction * WALK_PIXELS_PER_SECOND * elapsed;
         const arrived = direction < 0 ? nextX <= this.autoDestination : nextX >= this.autoDestination;
-        const area = electron_1.screen.getDisplayNearestPoint({ x: current.x + current.width / 2, y: current.y + current.height / 2 }).workArea;
+        this.autoPositionX = arrived ? this.autoDestination : nextX;
         this.movingAutomatically = true;
-        this.window.setBounds(this.clampBounds({
-            ...current,
-            x: arrived ? this.autoDestination : nextX,
-            y: area.y + area.height - current.height - 8,
-        }));
+        this.setPositionIfChanged(this.autoPositionX, this.autoPositionY);
         this.movingAutomatically = false;
         if (arrived)
             this.finishAutonomousWalk();
@@ -211,6 +265,8 @@ class CompanionWindow {
         this.autoTimer = undefined;
         this.autoDestination = undefined;
         this.previousAutoStep = 0;
+        this.autoPositionX = 0;
+        this.autoPositionY = 0;
         const direction = this.walkState.direction;
         this.emitWalkState('STOPPING', direction);
         this.autoStopTimer = setTimeout(() => {
@@ -234,6 +290,8 @@ class CompanionWindow {
         this.autoStopTimer = undefined;
         this.autoDestination = undefined;
         this.previousAutoStep = 0;
+        this.autoPositionX = 0;
+        this.autoPositionY = 0;
         if (this.walkState.phase !== 'IDLE')
             this.emitWalkState('IDLE', null);
     }
@@ -244,6 +302,21 @@ class CompanionWindow {
             sequence: keepSequence ? this.walkState.sequence : this.walkState.sequence + 1,
         };
         this.onWalkState(this.getWalkState());
+    }
+    /**
+     * Moving a layered transparent BrowserWindow with setBounds() asks Windows
+     * to recompute size and composition. Locomotion and dragging only need a
+     * position update, so retain the fixed dimensions and skip no-op requests.
+     */
+    setPositionIfChanged(x, y) {
+        if (!this.window || this.window.isDestroyed())
+            return;
+        const bounds = this.window.getBounds();
+        const nextX = Math.round(x);
+        const nextY = Math.round(y);
+        if (bounds.x === nextX && bounds.y === nextY)
+            return;
+        this.window.setPosition(nextX, nextY);
     }
     clampBounds(bounds) {
         const centre = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
@@ -261,6 +334,14 @@ class CompanionWindow {
         if (this.window && !this.window.isDestroyed()) {
             this.settings.update({ lastBounds: this.window.getBounds() });
         }
+    }
+    schedulePersistBounds() {
+        if (this.persistTimer)
+            clearTimeout(this.persistTimer);
+        this.persistTimer = setTimeout(() => {
+            this.persistTimer = undefined;
+            this.persistBounds();
+        }, 220);
     }
     ensureVisible() {
         if (this.window && !this.window.isDestroyed()) {

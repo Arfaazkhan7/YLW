@@ -48,9 +48,11 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
   const hostRef = useRef<HTMLDivElement>(null);
   const walkStateRef = useRef<WalkState>(walkState);
   const idleAnimationIdsRef = useRef<string[]>(idleAnimationIds);
+  const animationIdsRef = useRef<string[]>(animationIds);
   const animationCommandRef = useRef<AvatarAnimationCommand | null>(animationCommand);
   walkStateRef.current = walkState;
   idleAnimationIdsRef.current = idleAnimationIds;
+  animationIdsRef.current = animationIds;
   animationCommandRef.current = animationCommand;
   const stateRef = useRef<{
     host: THREE.Group;
@@ -84,7 +86,9 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
     // second filmic curve in Electron or the calibrated texture will shift.
     renderer.toneMapping = THREE.NoToneMapping;
     renderer.toneMappingExposure = 1;
-    renderer.setSize(element.clientWidth, element.clientHeight, false);
+    let renderedWidth = element.clientWidth;
+    let renderedHeight = element.clientHeight;
+    renderer.setSize(renderedWidth, renderedHeight, false);
     element.appendChild(renderer.domElement);
 
     scene.add(new THREE.HemisphereLight(0xffe4d5, 0x61768a, 2.6));
@@ -106,7 +110,12 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
     const resize = () => {
       const width = element.clientWidth;
       const height = element.clientHeight;
-      if (!width || !height) return;
+      // BrowserWindow position changes can produce redundant layout observer
+      // notifications. Reallocating the WebGL drawing buffer for an unchanged
+      // size clears a transparent canvas for a frame and looks like a blink.
+      if (!width || !height || (width === renderedWidth && height === renderedHeight)) return;
+      renderedWidth = width;
+      renderedHeight = height;
       const viewHeight = 10.3;
       const aspect = width / height;
       camera.left = -(viewHeight * aspect) / 2;
@@ -119,6 +128,20 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(element);
 
+    let contextLost = false;
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      contextLost = true;
+      console.warn('[YLW] WebGL context lost; retaining the Observer scene until restoration.');
+    };
+    const onContextRestored = () => {
+      contextLost = false;
+      renderer.setSize(renderedWidth, renderedHeight, false);
+      console.info('[YLW] WebGL context restored without recreating the Observer scene.');
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
+
     let frame = 0;
     let previous = performance.now();
     const draw = (now: number) => {
@@ -128,7 +151,7 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
       // A transparent Electron window can transiently report `hidden` while
       // its bounds are changing. Continue drawing so walking never produces
       // a blank companion window.
-      if (active) {
+      if (active && !contextLost) {
         active.update(now / 1000, delta);
         renderer.render(scene, camera);
       }
@@ -139,6 +162,8 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
     return () => {
       cancelAnimationFrame(frame);
       resizeObserver.disconnect();
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       runtime.active?.dispose?.();
       if (runtime.active && !runtime.active.dispose) disposeObject(runtime.active.root);
       renderer.dispose();
@@ -186,7 +211,7 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
       onAvatarError('The bundled YLW VRM could not be resolved. The legacy avatar will not be substituted.');
       return;
     }
-    void loadObserverVrm(avatarUrl, idleAnimationIdsRef.current, animationIds)
+    void loadObserverVrm(avatarUrl, idleAnimationIdsRef.current, animationIdsRef.current)
       .then((avatar) => {
         if (cancelled) {
           avatar.dispose?.();
@@ -213,7 +238,7 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
         }
       });
     return () => { cancelled = true; };
-  }, [animationIds, avatarUrl, onAvatarError]);
+  }, [avatarUrl, onAvatarError]);
 
   return <div className="avatar-stage" ref={hostRef} aria-label="YLW 3D companion" />;
 }
@@ -482,6 +507,7 @@ async function loadObserverVrm(url: string, idleAnimationIds: string[], animatio
   const up = new THREE.Vector3(0, 1, 0);
   let acknowledgedTurn = -1;
   let previousWalkSequence = -1;
+  let previousWalkPhase: WalkState['phase'] | null = null;
   let reactionUntil = 0;
   let nextIdleVariation = performance.now() + idleDelay();
 
@@ -510,10 +536,14 @@ async function loadObserverVrm(url: string, idleAnimationIds: string[], animatio
         acknowledgedTurn = walkState.sequence;
         window.ylw.avatar.turnComplete(walkState.sequence);
       }
-      if (walkState && walkState.sequence !== previousWalkSequence) {
+      // confirmTurn intentionally keeps the sequence number when it changes
+      // TURNING -> WALKING. Track phase as a separate transition key so that
+      // the downloaded walk loop is started exactly once for that transition.
+      if (walkState && (walkState.sequence !== previousWalkSequence || walkState.phase !== previousWalkPhase)) {
         previousWalkSequence = walkState.sequence;
+        previousWalkPhase = walkState.phase;
         if (walkState.phase === 'WALKING') void player.play(WALK_ANIMATION, true);
-        if (walkState.phase === 'STOPPING') void player.returnToIdle();
+        if (walkState.phase === 'STOPPING' || walkState.phase === 'IDLE') void player.returnToIdle();
       }
       if (walkState?.phase === 'IDLE' && player.isIdleLoop() && performance.now() >= nextIdleVariation) {
         const choices = idleAnimationIds.length ? idleAnimationIds : [DEFAULT_IDLE_ANIMATION];
@@ -572,8 +602,15 @@ class VrmAnimationPlayer {
     action.setEffectiveTimeScale(1);
     action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
     action.clampWhenFinished = false;
-    previous?.fadeOut(CROSS_FADE_SECONDS);
-    action.fadeIn(CROSS_FADE_SECONDS).play();
+    if (previous && previous !== action) {
+      action.crossFadeFrom(previous, CROSS_FADE_SECONDS, false);
+      window.setTimeout(() => {
+        if (this.current?.action !== previous) previous.stop();
+      }, Math.ceil(CROSS_FADE_SECONDS * 1000) + 34);
+    } else {
+      action.fadeIn(CROSS_FADE_SECONDS);
+    }
+    action.play();
     this.current = { id, action, loop };
   }
 

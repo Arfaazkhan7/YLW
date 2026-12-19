@@ -11,9 +11,17 @@ export default function App() {
   const [animationCommand, setAnimationCommand] = useState<AvatarAnimationCommand | null>(null);
   const [avatarRevision, setAvatarRevision] = useState(0);
   const [walkState, setWalkState] = useState<WalkState>({ phase: 'IDLE', direction: null, sequence: 0 });
+  const visualTest = useMemo(() => new URLSearchParams(window.location.search).get('visualTest'), []);
   const idleAnimationIds = useMemo(() => animations.filter((animation) => animation.category === 'idle').map((animation) => animation.id), [animations]);
   const animationIds = useMemo(() => animations.map((animation) => animation.id), [animations]);
-  const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const drag = useRef<{
+    x: number;
+    y: number;
+    moved: boolean;
+    pendingX: number;
+    pendingY: number;
+    frame: number | null;
+  } | null>(null);
   const clearMessage = useRef<number | undefined>();
 
   const refreshSettings = useCallback(() => {
@@ -41,7 +49,7 @@ export default function App() {
     });
     const stopGreeting = window.ylw.onGreeting((greeting) => {
       say(greeting);
-      issueAnimation('play', 'greetings/wave.vrma');
+      if (!visualTest) issueAnimation('play', 'greetings/wave.vrma');
     });
     const stopOpenSettings = window.ylw.onOpenSettings(() => setSettingsOpen(true));
     const stopOpenAnimationPanel = window.ylw.onOpenAnimationPanel(() => setAnimationPanelOpen(true));
@@ -56,7 +64,7 @@ export default function App() {
       stopWalkState();
       window.clearTimeout(clearMessage.current);
     };
-  }, [issueAnimation, refreshSettings, say]);
+  }, [issueAnimation, refreshSettings, say, visualTest]);
 
   useEffect(() => {
     window.ylw.window.setDragging(settingsOpen);
@@ -64,18 +72,35 @@ export default function App() {
   }, [settingsOpen]);
 
   useEffect(() => {
-    if (!settings?.autonomousWalking || !animations.length || hovered) return;
+    if (!settings?.autonomousWalking || !animations.length || hovered || visualTest) return;
     const choices = ['moves/sit-down.vrma', 'reaction/thinking.vrma', 'reaction/nod-yes.vrma'];
     const timer = window.setTimeout(() => {
       issueAnimation('play', choices[Math.floor(Math.random() * choices.length)]);
     }, 48000 + Math.random() * 42000);
     return () => window.clearTimeout(timer);
-  }, [animations.length, hovered, issueAnimation, settings?.autonomousWalking]);
+  }, [animations.length, hovered, issueAnimation, settings?.autonomousWalking, visualTest]);
+
+  useEffect(() => {
+    if (visualTest !== 'stationary-walk' || !animations.length) return;
+    issueAnimation('play', 'moves/walk.vrma', true);
+  }, [animations.length, issueAnimation, visualTest]);
+
+  const flushDragMovement = (active: NonNullable<typeof drag.current>) => {
+    if (active.frame !== null) {
+      window.cancelAnimationFrame(active.frame);
+      active.frame = null;
+    }
+    if (active.pendingX || active.pendingY) {
+      window.ylw.window.moveBy(active.pendingX, active.pendingY);
+      active.pendingX = 0;
+      active.pendingY = 0;
+    }
+  };
 
   const pointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (settings?.clickThrough) return;
     window.ylw.window.setDragging(true);
-    drag.current = { x: event.screenX, y: event.screenY, moved: false };
+    drag.current = { x: event.screenX, y: event.screenY, moved: false, pendingX: 0, pendingY: 0, frame: null };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
   const pointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -83,16 +108,29 @@ export default function App() {
     if (!active || settings?.clickThrough) return;
     const dx = event.screenX - active.x;
     const dy = event.screenY - active.y;
-    if (Math.abs(dx) + Math.abs(dy) > 1) {
+    if (Math.abs(dx) + Math.abs(dy) > 0.25) {
       active.moved = true;
-      window.ylw.window.moveBy(dx, dy);
       active.x = event.screenX;
       active.y = event.screenY;
+      active.pendingX += dx;
+      active.pendingY += dy;
+      if (active.frame === null) {
+        active.frame = window.requestAnimationFrame(() => {
+          const pending = drag.current;
+          if (!pending) return;
+          pending.frame = null;
+          if (!pending.pendingX && !pending.pendingY) return;
+          window.ylw.window.moveBy(pending.pendingX, pending.pendingY);
+          pending.pendingX = 0;
+          pending.pendingY = 0;
+        });
+      }
     }
   };
   const pointerUp = () => {
     const active = drag.current;
     drag.current = null;
+    if (active) flushDragMovement(active);
     window.ylw.window.setDragging(false);
     if (active && !active.moved) {
       const gestures = ['reaction/clap.vrma', 'greetings/wave.vrma', 'reaction/nod-yes.vrma'];
@@ -127,7 +165,13 @@ export default function App() {
       onPointerUp={pointerUp}
       onPointerCancel={pointerUp}
       onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => { setHovered(false); drag.current = null; window.ylw.window.setDragging(false); }}
+      onPointerLeave={() => {
+        setHovered(false);
+        const active = drag.current;
+        drag.current = null;
+        if (active) flushDragMovement(active);
+        window.ylw.window.setDragging(false);
+      }}
       onContextMenu={(event) => { event.preventDefault(); window.ylw.window.showContextMenu(); }}
     >
       {message && <div className="speech" role="status">{message}</div>}

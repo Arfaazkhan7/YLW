@@ -14,6 +14,7 @@ let quitting = false;
 let developmentUrl;
 let animationRegistry;
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
+const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
 // Three.js loads the VRM with fetch/XHR, so this scheme must be declared before
 // Electron's ready event. Registering only the handler later leaves the scheme
 // unsupported in packaged renderers and results in a transparent canvas.
@@ -90,11 +91,16 @@ electron_1.app.whenReady().then(() => {
     const baseUrl = isDevelopment
         ? process.env.VITE_DEV_SERVER_URL
         : (0, node_url_1.pathToFileURL)((0, node_path_1.join)(__dirname, '..', 'dist-renderer', 'index.html')).toString();
-    const url = isDevelopment && process.env.YLW_ANIMATION_TEST === '1'
-        ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}animationTest=1`
-        : baseUrl;
+    const search = new URLSearchParams();
+    if (isDevelopment && process.env.YLW_ANIMATION_TEST === '1')
+        search.set('animationTest', '1');
+    if (visualTest === 'stationary-walk')
+        search.set('visualTest', visualTest);
+    const url = search.size ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}${search}` : baseUrl;
     developmentUrl = url;
     const window = companion.create(url);
+    if (visualTest)
+        companion.setAutonomousWalking(false);
     if (isDevelopment) {
         // Keep renderer diagnostics in the launch terminal during validation. This
         // is deliberately development-only and makes WebGL/VRM loader failures
@@ -176,6 +182,9 @@ function registerIpc() {
             window.webContents.send('companion:walk-state', companion.getWalkState());
         if (window && developmentUrl)
             captureDevelopmentRenderer(window, developmentUrl);
+        if (visualTest === 'idle-window-move' || visualTest === 'drag') {
+            setTimeout(() => companion.runVisualMovementTest(visualTest), 500);
+        }
     });
     electron_1.ipcMain.on('avatar:turn-complete', (_event, sequence) => {
         if (typeof sequence === 'number' && Number.isInteger(sequence))
