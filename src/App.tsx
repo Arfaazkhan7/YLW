@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { AvatarStage, type AvatarAnimationCommand } from './avatar/AvatarStage';
+import { AvatarStage, type AvatarAnimationCommand, type PalmScreenPositions } from './avatar/AvatarStage';
+
+type RoutineStep = 'idle' | 'arms-crossed' | 'sit-down';
+
+const ROUTINE: Record<RoutineStep, { id: string; loop: boolean; next: RoutineStep; holdMs: number }> = {
+  idle: { id: 'idle/happy-idle.vrma', loop: true, next: 'arms-crossed', holdMs: 9000 },
+  'arms-crossed': { id: 'idle/arms-crossed.vrma', loop: true, next: 'sit-down', holdMs: 11000 },
+  'sit-down': { id: 'moves/sit-down.vrma', loop: false, next: 'idle', holdMs: 3000 },
+};
+const PALM_MENU_ANIMATION = 'Custom/T-pose.vrma';
+const CHAT_ANIMATION = 'Custom/chat.vrma';
 
 export default function App() {
   const [settings, setSettings] = useState<YlwSettings | null>(null);
@@ -12,6 +22,14 @@ export default function App() {
   const [avatarRevision, setAvatarRevision] = useState(0);
   const [walkState, setWalkState] = useState<WalkState>({ phase: 'IDLE', direction: null, sequence: 0 });
   const [avatarPosition, setAvatarPosition] = useState<AvatarOverlayPosition>({ x: 180, y: 262 });
+  const [dragEnabled, setDragEnabled] = useState(false);
+  const [palmMenuOpen, setPalmMenuOpen] = useState(false);
+  const [palmPositions, setPalmPositions] = useState<PalmScreenPositions>({ left: { x: 120, y: 180 }, right: { x: 240, y: 180 } });
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatText, setChatText] = useState('');
+  const [isTyping, setIsTyping] = useState(false);
+  const [routineStep, setRoutineStep] = useState<RoutineStep>('idle');
+  const [routinePauseUntil, setRoutinePauseUntil] = useState(0);
   const visualTest = useMemo(() => new URLSearchParams(window.location.search).get('visualTest'), []);
   const idleAnimationIds = useMemo(() => animations.filter((animation) => animation.category === 'idle').map((animation) => animation.id), [animations]);
   const animationIds = useMemo(() => animations.map((animation) => animation.id), [animations]);
@@ -24,9 +42,15 @@ export default function App() {
     frame: number | null;
   } | null>(null);
   const clearMessage = useRef<number | undefined>();
-  const quickActionsRef = useRef<HTMLDivElement>(null);
+  const clickTimer = useRef<number | undefined>();
+  const previewAnimationId = useRef<string | null>(null);
+  const previewFallbackTimer = useRef<number | undefined>();
   const settingsPopoverRef = useRef<HTMLElement>(null);
   const animationPanelRef = useRef<HTMLElement>(null);
+  const chatComposerRef = useRef<HTMLElement>(null);
+  const palmChatRef = useRef<HTMLButtonElement>(null);
+  const palmOptionsRef = useRef<HTMLButtonElement>(null);
+  const lastPalmPositions = useRef<PalmScreenPositions | null>(null);
 
   const refreshSettings = useCallback(() => {
     void window.ylw.settings.get().then(setSettings);
@@ -42,6 +66,19 @@ export default function App() {
       ? { token: (previous?.token ?? 0) + 1, kind, id, loop }
       : { token: (previous?.token ?? 0) + 1, kind } as AvatarAnimationCommand);
   }, []);
+  const animationDurationMs = useCallback((id: string, fallbackSeconds = 3) => {
+    const duration = animations.find((animation) => animation.id === id)?.duration;
+    return Math.max(900, Math.round((duration ?? fallbackSeconds) * 1000));
+  }, [animations]);
+  const finishAnimationPreview = useCallback((id: string) => {
+    if (previewAnimationId.current !== id) return;
+    previewAnimationId.current = null;
+    window.clearTimeout(previewFallbackTimer.current);
+    previewFallbackTimer.current = undefined;
+    setRoutinePauseUntil(0);
+    setAnimationPanelOpen(false);
+    setSettingsOpen(true);
+  }, []);
 
   useEffect(() => {
     refreshSettings();
@@ -53,10 +90,19 @@ export default function App() {
     });
     const stopGreeting = window.ylw.onGreeting((greeting) => {
       say(greeting);
-      if (!visualTest) issueAnimation('play', 'greetings/wave.vrma');
+      if (!visualTest) {
+        setRoutinePauseUntil(Date.now() + 4000);
+        issueAnimation('play', 'greetings/wave.vrma');
+      }
     });
-    const stopOpenSettings = window.ylw.onOpenSettings(() => setSettingsOpen(true));
-    const stopOpenAnimationPanel = window.ylw.onOpenAnimationPanel(() => setAnimationPanelOpen(true));
+    const stopOpenSettings = window.ylw.onOpenSettings(() => {
+      setAnimationPanelOpen(false);
+      setSettingsOpen(true);
+    });
+    const stopOpenAnimationPanel = window.ylw.onOpenAnimationPanel(() => {
+      setSettingsOpen(false);
+      setAnimationPanelOpen(true);
+    });
     const stopWalkState = window.ylw.onWalkState(setWalkState);
     const stopAvatarPosition = window.ylw.onAvatarPosition(setAvatarPosition);
     void window.ylw.window.getWalkState().then(setWalkState);
@@ -70,6 +116,8 @@ export default function App() {
       stopWalkState();
       stopAvatarPosition();
       window.clearTimeout(clearMessage.current);
+      window.clearTimeout(clickTimer.current);
+      window.clearTimeout(previewFallbackTimer.current);
     };
   }, [issueAnimation, refreshSettings, say, visualTest]);
 
@@ -79,8 +127,26 @@ export default function App() {
   }, [animationPanelOpen, settingsOpen]);
 
   useEffect(() => {
+    window.ylw.window.captureOutsideClicks(palmMenuOpen);
+    return () => window.ylw.window.captureOutsideClicks(false);
+  }, [palmMenuOpen]);
+
+  useEffect(() => {
+    const dismissTransientUi = () => {
+      setChatOpen(false);
+      setIsTyping(false);
+      setPalmMenuOpen(false);
+      setSettingsOpen(false);
+      setAnimationPanelOpen(false);
+      setDragEnabled(false);
+    };
+    window.addEventListener('blur', dismissTransientUi);
+    return () => window.removeEventListener('blur', dismissTransientUi);
+  }, []);
+
+  useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
-      const regions = [quickActionsRef.current, settingsPopoverRef.current, animationPanelRef.current]
+      const regions = [settingsPopoverRef.current, animationPanelRef.current, chatComposerRef.current, palmChatRef.current, palmOptionsRef.current]
         .filter((element): element is HTMLElement => Boolean(element))
         .map((element) => {
           const rect = element.getBoundingClientRect();
@@ -89,21 +155,47 @@ export default function App() {
       window.ylw.window.setInteractionRegions(regions);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [animationPanelOpen, avatarPosition, hovered, settingsOpen]);
+  }, [animationPanelOpen, avatarPosition, chatOpen, palmMenuOpen, palmPositions, settingsOpen]);
 
+  // The companion always stays at its current desktop position. This routine
+  // uses only downloaded VRMA clips: idle, held crossed arms, then sit-down.
   useEffect(() => {
-    if (!settings?.autonomousWalking || !animations.length || hovered || visualTest || walkState.phase !== 'IDLE') return;
-    const choices = ['moves/sit-down.vrma', 'reaction/thinking.vrma', 'reaction/nod-yes.vrma'];
-    const timer = window.setTimeout(() => {
-      issueAnimation('play', choices[Math.floor(Math.random() * choices.length)]);
-    }, 48000 + Math.random() * 42000);
+    const blocked = !settings?.autonomousWalking
+      || !animations.length
+      || settingsOpen
+      || animationPanelOpen
+      || chatOpen
+      || palmMenuOpen
+      || Boolean(visualTest)
+      || walkState.phase !== 'IDLE';
+    if (blocked) return;
+
+    const now = Date.now();
+    if (routinePauseUntil > now) {
+      const timer = window.setTimeout(() => setRoutinePauseUntil(0), routinePauseUntil - now);
+      return () => window.clearTimeout(timer);
+    }
+
+    const step = ROUTINE[routineStep];
+    issueAnimation('play', step.id, step.loop);
+    const holdMs = routineStep === 'sit-down'
+      ? animationDurationMs(step.id, 3) + 1200
+      : step.holdMs;
+    const timer = window.setTimeout(() => setRoutineStep(step.next), holdMs);
     return () => window.clearTimeout(timer);
-  }, [animations.length, hovered, issueAnimation, settings?.autonomousWalking, visualTest, walkState.phase]);
+  }, [animationDurationMs, animationPanelOpen, animations.length, chatOpen, issueAnimation, palmMenuOpen, routinePauseUntil, routineStep, settings?.autonomousWalking, settingsOpen, visualTest, walkState.phase]);
 
   useEffect(() => {
     if (visualTest !== 'stationary-walk' || !animations.length) return;
     issueAnimation('play', 'moves/walk.vrma', true);
   }, [animations.length, issueAnimation, visualTest]);
+
+  useEffect(() => {
+    if (visualTest !== 'typing-look') return;
+    setChatOpen(true);
+    setChatText('Checking the typing gaze');
+    setIsTyping(true);
+  }, [visualTest]);
 
   const flushDragMovement = (active: NonNullable<typeof drag.current>) => {
     if (active.frame !== null) {
@@ -119,13 +211,13 @@ export default function App() {
 
   const pointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (settings?.clickThrough) return;
-    window.ylw.window.setDragging(true);
+    if (dragEnabled) window.ylw.window.setDragging(true);
     drag.current = { x: event.screenX, y: event.screenY, moved: false, pendingX: 0, pendingY: 0, frame: null };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    if (dragEnabled) event.currentTarget.setPointerCapture(event.pointerId);
   };
   const pointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const active = drag.current;
-    if (!active || settings?.clickThrough) return;
+    if (!active || settings?.clickThrough || !dragEnabled) return;
     const dx = event.screenX - active.x;
     const dy = event.screenY - active.y;
     if (Math.abs(dx) + Math.abs(dy) > 0.25) {
@@ -147,35 +239,117 @@ export default function App() {
       }
     }
   };
-  const pointerUp = () => {
+  const pointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
     const active = drag.current;
     drag.current = null;
     if (active) flushDragMovement(active);
     window.ylw.window.setDragging(false);
+    if (active?.moved && dragEnabled) {
+      setDragEnabled(false);
+      say('YLW moved.');
+      return;
+    }
+    if (active && dragEnabled) {
+      setDragEnabled(false);
+      say('Drag mode cancelled.');
+      return;
+    }
+    if (palmMenuOpen) {
+      // The T-pose overlay temporarily receives the entire desktop click so
+      // any click outside a palm button can safely dismiss it.
+      setPalmMenuOpen(false);
+      lastPalmPositions.current = null;
+      setRoutinePauseUntil(0);
+      setRoutineStep('idle');
+      issueAnimation('stop');
+      return;
+    }
     if (active && !active.moved && walkState.phase === 'IDLE') {
-      const gestures = ['reaction/clap.vrma', 'greetings/wave.vrma', 'reaction/nod-yes.vrma'];
-      issueAnimation('play', gestures[Math.floor(Math.random() * gestures.length)]);
-      say('Hi! ✦');
+      if (event.detail >= 2) {
+        window.clearTimeout(clickTimer.current);
+        clickTimer.current = undefined;
+        setChatOpen(false);
+        setIsTyping(false);
+        setPalmMenuOpen(false);
+        setAnimationPanelOpen(false);
+        setSettingsOpen(true);
+      } else {
+        window.clearTimeout(clickTimer.current);
+        clickTimer.current = window.setTimeout(() => {
+          clickTimer.current = undefined;
+          setChatOpen(false);
+          setIsTyping(false);
+          setSettingsOpen(false);
+          setAnimationPanelOpen(false);
+          setRoutinePauseUntil(Date.now() + 120000);
+          setPalmMenuOpen(true);
+          issueAnimation('play', PALM_MENU_ANIMATION, true);
+        }, 420);
+      }
     }
   };
-
-  const changeSize = (delta: number) => {
-    if (!settings) return;
-    void window.ylw.settings.update({ avatarScale: settings.avatarScale + delta }).then(setSettings);
+  const pointerCancel = () => {
+    const active = drag.current;
+    drag.current = null;
+    if (active) flushDragMovement(active);
+    window.ylw.window.setDragging(false);
+    setDragEnabled(false);
   };
+
   const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'avatarScale' | 'startWithWindows'>>) => {
     void window.ylw.settings.update(patch).then(setSettings);
   };
-  const importVrm = () => {
-    void window.ylw.avatar.import().then((result) => {
-      if (result.error) say(result.error);
-      if (result.ok) say('New avatar is ready!');
-    });
+  const previewAnimation = (animation: YlwAnimationAsset) => {
+    const duration = animationDurationMs(animation.id, 3);
+    previewAnimationId.current = animation.id;
+    window.clearTimeout(previewFallbackTimer.current);
+    // The mixer emits the normal completion path below. This fallback only
+    // protects the controls if a third-party clip omits a finish event.
+    previewFallbackTimer.current = window.setTimeout(() => finishAnimationPreview(animation.id), duration + 900);
+    setRoutinePauseUntil(Date.now() + duration + 5000);
+    setSettingsOpen(false);
+    setAnimationPanelOpen(false);
+    issueAnimation('play', animation.id, false);
   };
+  const returnToIdle = () => {
+    previewAnimationId.current = null;
+    window.clearTimeout(previewFallbackTimer.current);
+    previewFallbackTimer.current = undefined;
+    setRoutinePauseUntil(0);
+    setRoutineStep('idle');
+    issueAnimation('stop');
+  };
+  const openChatFromPalm = () => {
+    setPalmMenuOpen(false);
+    lastPalmPositions.current = null;
+    setSettingsOpen(false);
+    setAnimationPanelOpen(false);
+    issueAnimation('stop');
+    say('Hii Buddy...');
+    setChatOpen(true);
+  };
+  const openOptionsFromPalm = () => {
+    setPalmMenuOpen(false);
+    lastPalmPositions.current = null;
+    setChatOpen(false);
+    setIsTyping(false);
+    setAnimationPanelOpen(false);
+    issueAnimation('stop');
+    setSettingsOpen(true);
+  };
+  const updatePalmPositions = useCallback((next: PalmScreenPositions) => {
+    const previous = lastPalmPositions.current;
+    if (previous
+      && Math.abs(previous.left.x - next.left.x) < 1
+      && Math.abs(previous.left.y - next.left.y) < 1
+      && Math.abs(previous.right.x - next.right.x) < 1
+      && Math.abs(previous.right.y - next.right.y) < 1) return;
+    lastPalmPositions.current = next;
+    setPalmPositions(next);
+  }, []);
+  const stopPanelPointer = (event: React.PointerEvent<HTMLElement>) => event.stopPropagation();
 
   if (!settings) return null;
-  // Both bundled and user-imported selections resolve through the same explicit
-  // VRM protocol. There is no automatic procedural/avatar-image fallback.
   const activeAvatarUrl = `ylw-avatar://active?avatar=${settings.avatarKind}&revision=${avatarRevision}`;
   const overlayStyle = {
     '--avatar-x': `${avatarPosition.x}px`,
@@ -183,12 +357,12 @@ export default function App() {
   } as CSSProperties;
   return (
     <main
-      className="companion"
+      className={`companion${dragEnabled ? ' drag-enabled' : ''}`}
       style={overlayStyle}
       onPointerDown={pointerDown}
       onPointerMove={pointerMove}
       onPointerUp={pointerUp}
-      onPointerCancel={pointerUp}
+      onPointerCancel={pointerCancel}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => {
         setHovered(false);
@@ -209,52 +383,81 @@ export default function App() {
         animationIds={animationIds}
         animationCommand={animationCommand}
         onAvatarError={avatarError}
+        onAnimationFinished={finishAnimationPreview}
+        lookDown={isTyping}
+        showPalmControls={palmMenuOpen}
+        onPalmPositions={updatePalmPositions}
       />
-      {!settings.clickThrough && hovered && (
-        <div className="quick-actions" ref={quickActionsRef} onPointerDown={(event) => event.stopPropagation()}>
-          <button aria-label="Make YLW smaller" onClick={() => changeSize(-0.1)}>−</button>
-          <button aria-label="Make YLW larger" onClick={() => changeSize(0.1)}>+</button>
-          <button className="more" aria-label="Open YLW menu" onClick={() => window.ylw.window.showContextMenu()}>•••</button>
-        </div>
+      {palmMenuOpen && (
+        <section
+          className="palm-actions"
+          style={{ '--left-palm-x': `${palmPositions.left.x}px`, '--left-palm-y': `${palmPositions.left.y}px`, '--right-palm-x': `${palmPositions.right.x}px`, '--right-palm-y': `${palmPositions.right.y}px` } as CSSProperties}
+          onPointerDown={stopPanelPointer}
+          onPointerMove={stopPanelPointer}
+          onPointerUp={stopPanelPointer}
+          aria-label="YLW palm choices"
+        >
+          <button className="palm-action palm-action-chat" ref={palmChatRef} onClick={openChatFromPalm}>Chat</button>
+          <button className="palm-action palm-action-options" ref={palmOptionsRef} onClick={openOptionsFromPalm}>YLW options</button>
+        </section>
       )}
       {settingsOpen && (
-        <section className="settings-popover" ref={settingsPopoverRef} onPointerDown={(event) => event.stopPropagation()} aria-label="YLW settings">
-          <div className="settings-heading"><span>YLW</span><button aria-label="Close settings" onClick={() => setSettingsOpen(false)}>×</button></div>
-          <label><input type="checkbox" checked={settings.clickThrough} onChange={(event) => updateSettings({ clickThrough: event.target.checked })} /> Click-through mode</label>
-          <label><input type="checkbox" checked={settings.autonomousWalking} onChange={(event) => updateSettings({ autonomousWalking: event.target.checked })} /> Autonomous behaviour</label>
+        <section className="settings-popover" ref={settingsPopoverRef} onPointerDown={stopPanelPointer} onPointerMove={stopPanelPointer} onPointerUp={stopPanelPointer} aria-label="YLW options and settings">
+          <div className="settings-heading"><span>YLW options</span><button aria-label="Close options" onClick={() => setSettingsOpen(false)}>×</button></div>
+          <label><input type="checkbox" checked={settings.clickThrough} onChange={(event) => updateSettings({ clickThrough: event.target.checked })} /> Click-through</label>
+          <label><input type="checkbox" checked={settings.autonomousWalking} onChange={(event) => updateSettings({ autonomousWalking: event.target.checked })} /> Idle routine</label>
           <label><input type="checkbox" checked={settings.startWithWindows} onChange={(event) => updateSettings({ startWithWindows: event.target.checked })} /> Start with Windows</label>
           <div className="settings-row">
-            <button onClick={importVrm}>Import VRM</button>
-            <button onClick={() => { void window.ylw.avatar.restoreOriginal(); }}>Observer</button>
-            <button onClick={() => setAnimationPanelOpen(true)}>Animations</button>
+            <button onClick={() => { setSettingsOpen(false); setAnimationPanelOpen(true); }}>Animations</button>
+            <button onClick={() => { setSettingsOpen(false); setChatOpen(false); setDragEnabled(true); say('Drag YLW to a new spot.'); }}>Drag YLW</button>
+            <button className="hide-button" onClick={() => { window.ylw.window.setDragging(false); window.ylw.window.hide(); setSettingsOpen(false); }}>Hide YLW</button>
           </div>
-          <button className="text-button" onClick={() => { window.ylw.window.setDragging(false); window.ylw.window.hide(); setSettingsOpen(false); }}>Hide YLW</button>
-          <p>Use <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Y</kbd> to leave click-through mode.</p>
+          <p><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Y</kbd> restores clicks, or hides/shows YLW.</p>
         </section>
       )}
       {animationPanelOpen && (
-        <section className="animation-popover" ref={animationPanelRef} onPointerDown={(event) => event.stopPropagation()} aria-label="Animation test panel">
-          <div className="settings-heading"><span>Animation tests</span><button aria-label="Close animation tests" onClick={() => setAnimationPanelOpen(false)}>Ã—</button></div>
+        <section className="animation-popover" ref={animationPanelRef} onPointerDown={stopPanelPointer} onPointerMove={stopPanelPointer} onPointerUp={stopPanelPointer} aria-label="YLW animation panel">
+          <div className="settings-heading"><span>Animations ({animations.length})</span><button aria-label="Close animations" onClick={() => setAnimationPanelOpen(false)}>×</button></div>
           <div className="animation-controls">
-            <button onClick={() => issueAnimation('pause')}>Pause / resume</button>
-            <button onClick={() => issueAnimation('stop')}>Return to idle</button>
+            <button onClick={() => { setRoutinePauseUntil(Date.now() + 15000); issueAnimation('pause'); }}>Pause / resume</button>
+            <button onClick={returnToIdle}>Return to idle</button>
           </div>
-          <div className="animation-controls">
-            <button onClick={() => window.ylw.window.testWalk('LEFT')}>Walk left</button>
-            <button onClick={() => window.ylw.window.testWalk('RIGHT')}>Walk right</button>
-          </div>
-          <label><input type="checkbox" checked={settings.autonomousWalking} onChange={(event) => updateSettings({ autonomousWalking: event.target.checked })} /> Autonomous behaviour</label>
+          <label><input type="checkbox" checked={settings.autonomousWalking} onChange={(event) => updateSettings({ autonomousWalking: event.target.checked })} /> Idle routine (stays in place)</label>
           <div className="animation-list">
-            {(['greetings', 'idle', 'moves', 'reaction', 'dance'] as const).map((category) => {
+            {(['greetings', 'idle', 'moves', 'reaction', 'dance', 'custom'] as const).map((category) => {
               const clips = animations.filter((animation) => animation.category === category);
               return clips.length ? <div className="animation-category" key={category}>
                 <strong>{category}</strong>
-                {clips.map((animation) => <button key={animation.id} onClick={() => issueAnimation('play', animation.id, animation.category === 'idle')}>
-                  <span>{animation.name}</span><small>{animation.duration === null ? 'duration unavailable' : `${animation.duration.toFixed(2)} s`}</small>
+                {clips.map((animation) => <button key={animation.id} onClick={() => previewAnimation(animation)}>
+                  <span>{animation.name}</span>
                 </button>)}
               </div> : null;
             })}
           </div>
+        </section>
+      )}
+      {chatOpen && (
+        <section className="chat-composer" ref={chatComposerRef} onPointerDown={stopPanelPointer} onPointerMove={stopPanelPointer} onPointerUp={stopPanelPointer} aria-label="Tell YLW what you need">
+          <input
+            autoFocus
+            value={chatText}
+            onChange={(event) => setChatText(event.target.value)}
+            onFocus={() => {
+              setIsTyping(true);
+              // Keep the supplied looping chat animation active for both a
+              // mouse click into the field and normal keyboard entry.
+              setRoutinePauseUntil(Date.now() + 120000);
+              issueAnimation('play', CHAT_ANIMATION, true);
+            }}
+            onBlur={() => {
+              setIsTyping(false);
+              setRoutinePauseUntil(0);
+              setRoutineStep('idle');
+              issueAnimation('stop');
+            }}
+            placeholder="Tell YLW what you need..."
+            aria-label="Message for YLW"
+          />
         </section>
       )}
     </main>

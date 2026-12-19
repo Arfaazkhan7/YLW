@@ -19,6 +19,7 @@ const api = {
     moveBy: (x: number, y: number) => ipcRenderer.send('window:move-by', x, y),
     setDragging: (active: boolean) => ipcRenderer.send('window:drag-state', active),
     setInteractionPaused: (active: boolean) => ipcRenderer.send('window:interaction-paused', active),
+    captureOutsideClicks: (active: boolean) => ipcRenderer.send('window:capture-outside-clicks', active),
     setInteractionRegions: (regions: unknown) => ipcRenderer.send('window:interaction-regions', regions),
     testWalk: (direction: 'LEFT' | 'RIGHT') => ipcRenderer.send('window:test-walk', direction),
     getWalkState: () => ipcRenderer.invoke('window:get-walk-state'),

@@ -20,6 +20,7 @@ const api = {
         moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),
         setDragging: (active) => electron_1.ipcRenderer.send('window:drag-state', active),
         setInteractionPaused: (active) => electron_1.ipcRenderer.send('window:interaction-paused', active),
+        captureOutsideClicks: (active) => electron_1.ipcRenderer.send('window:capture-outside-clicks', active),
         setInteractionRegions: (regions) => electron_1.ipcRenderer.send('window:interaction-regions', regions),
         testWalk: (direction) => electron_1.ipcRenderer.send('window:test-walk', direction),
         getWalkState: () => electron_1.ipcRenderer.invoke('window:get-walk-state'),

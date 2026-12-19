@@ -35,7 +35,6 @@ export interface InteractionRegion {
 export class CompanionWindow {
   private window: BrowserWindow | null = null;
   private autoTimer: NodeJS.Timeout | undefined;
-  private autoStartTimer: NodeJS.Timeout | undefined;
   private autoStopTimer: NodeJS.Timeout | undefined;
   private autoDestination: number | undefined;
   private autoPaused = false;
@@ -49,6 +48,7 @@ export class CompanionWindow {
   private clickThrough = false;
   private dragging = false;
   private interactionRegions: InteractionRegion[] = [];
+  private captureOutsideClicks = false;
   private ignoringMouseEvents: boolean | undefined;
   private walkState: AutonomousWalkState = { phase: 'IDLE', direction: null, sequence: 0 };
 
@@ -162,8 +162,10 @@ export class CompanionWindow {
   }
 
   setAutonomousWalking(enabled: boolean): void {
+    // "Autonomous behaviour" now means the renderer's stationary idle
+    // routine. It must never start a desktop walk or move the avatar.
+    void enabled;
     this.stopAutonomousWalking();
-    if (enabled && !this.autoPaused) this.scheduleNextWalk();
   }
 
   setAutonomousPaused(paused: boolean): void {
@@ -171,7 +173,6 @@ export class CompanionWindow {
     this.autoPaused = paused;
     this.stopAutonomousWalking();
     this.refreshMouseInteractivity();
-    if (!paused && this.settings.get().autonomousWalking && this.window?.isVisible()) this.scheduleNextWalk();
   }
 
   resetPosition(): void {
@@ -243,6 +244,14 @@ export class CompanionWindow {
       && Number.isFinite(region.width) && Number.isFinite(region.height)
       && region.width > 0 && region.height > 0
     ));
+    this.refreshMouseInteractivity();
+  }
+
+  /** Temporarily make the transparent overlay receive one outside click so a
+   * modal companion control, such as the T-pose menu, can dismiss itself. */
+  setCaptureOutsideClicks(active: boolean): void {
+    if (this.captureOutsideClicks === active) return;
+    this.captureOutsideClicks = active;
     this.refreshMouseInteractivity();
   }
 
@@ -321,37 +330,10 @@ export class CompanionWindow {
       local.x >= region.x && local.x <= region.x + region.width
       && local.y >= region.y && local.y <= region.y + region.height
     ));
-    const ignore = this.clickThrough || !(this.dragging || onAvatar || onControl);
+    const ignore = this.clickThrough || !(this.captureOutsideClicks || this.dragging || onAvatar || onControl);
     if (ignore === this.ignoringMouseEvents) return;
     this.ignoringMouseEvents = ignore;
     this.window.setIgnoreMouseEvents(ignore, { forward: true });
-  }
-
-  private scheduleNextWalk(): void {
-    if (this.autoPaused || !this.window?.isVisible() || !this.settings.get().autonomousWalking) return;
-    // The short delay is opt-in and exists solely for repeatable development
-    // captures. Normal desktop use retains the deliberately infrequent walk.
-    const delay = process.env.YLW_WALK_TEST === '1' ? 700 : 9000 + Math.round(Math.random() * 9000);
-    this.autoStartTimer = setTimeout(() => this.beginAutonomousWalk(), delay);
-  }
-
-  private beginAutonomousWalk(): void {
-    this.autoStartTimer = undefined;
-    if (this.autoPaused || !this.window?.isVisible() || !this.settings.get().autonomousWalking) return;
-    const minX = this.overlayBounds.x + AVATAR_HITBOX.left + AVATAR_EDGE_MARGIN;
-    const maxX = this.overlayBounds.x + this.overlayBounds.width - AVATAR_HITBOX.right - AVATAR_EDGE_MARGIN;
-    if (maxX <= minX) return;
-    const forcedDirection = process.env.YLW_WALK_TEST_DIRECTION;
-    let destination = forcedDirection === 'LEFT' ? minX
-      : forcedDirection === 'RIGHT' ? maxX
-        : minX + Math.round(Math.random() * (maxX - minX));
-    if (Math.abs(destination - this.avatarPosition.x) < 140) destination = destination < (minX + maxX) / 2 ? maxX : minX;
-    this.autoPositionX = this.avatarPosition.x;
-    this.autoDestination = destination;
-    const direction: WalkDirection = destination < this.avatarPosition.x ? 'LEFT' : 'RIGHT';
-    // Intentionally do not move the BrowserWindow here. The renderer sends an
-    // IPC acknowledgment from its quaternion turn completion instead.
-    this.emitWalkState('TURNING', direction);
   }
 
   private advanceAutonomousWalk(): void {
@@ -383,16 +365,13 @@ export class CompanionWindow {
       if (this.autoPaused || !this.window?.isVisible()) return;
       this.emitWalkState('IDLE', null);
       this.persistBounds();
-      this.scheduleNextWalk();
     }, 240);
   }
 
   private stopAutonomousWalking(): void {
     if (this.autoTimer) clearInterval(this.autoTimer);
-    if (this.autoStartTimer) clearTimeout(this.autoStartTimer);
     if (this.autoStopTimer) clearTimeout(this.autoStopTimer);
     this.autoTimer = undefined;
-    this.autoStartTimer = undefined;
     this.autoStopTimer = undefined;
     this.autoDestination = undefined;
     this.previousAutoStep = 0;

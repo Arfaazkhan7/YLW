@@ -8,6 +8,11 @@ import {
   type VRMAnimation,
 } from '@pixiv/three-vrm-animation';
 
+export interface PalmScreenPositions {
+  left: { x: number; y: number };
+  right: { x: number; y: number };
+}
+
 interface AvatarStageProps {
   avatarUrl: string | null;
   scale: number;
@@ -17,6 +22,10 @@ interface AvatarStageProps {
   animationIds: string[];
   animationCommand: AvatarAnimationCommand | null;
   onAvatarError: (message: string) => void;
+  onAnimationFinished: (id: string) => void;
+  lookDown: boolean;
+  showPalmControls: boolean;
+  onPalmPositions: (positions: PalmScreenPositions) => void;
 }
 
 export type AvatarAnimationCommand =
@@ -31,22 +40,31 @@ interface AnimatedAvatar {
   play?: (id: string, loop: boolean) => Promise<void>;
   pause?: () => void;
   returnToIdle?: () => Promise<void>;
+  getPalmNodes?: () => { left: THREE.Object3D; right: THREE.Object3D } | null;
   dispose?: () => void;
 }
 
 const WORLD_UNITS_PER_PIXEL = 10.3 / 485;
 
-export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimationIds, animationIds, animationCommand, onAvatarError }: AvatarStageProps) {
+export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimationIds, animationIds, animationCommand, onAvatarError, onAnimationFinished, lookDown, showPalmControls, onPalmPositions }: AvatarStageProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const walkStateRef = useRef<WalkState>(walkState);
   const avatarPositionRef = useRef<AvatarOverlayPosition>({ x: 180, y: 262 });
   const idleAnimationIdsRef = useRef<string[]>(idleAnimationIds);
   const animationIdsRef = useRef<string[]>(animationIds);
   const animationCommandRef = useRef<AvatarAnimationCommand | null>(animationCommand);
+  const onAnimationFinishedRef = useRef(onAnimationFinished);
+  const lookDownRef = useRef(lookDown);
+  const showPalmControlsRef = useRef(showPalmControls);
+  const onPalmPositionsRef = useRef(onPalmPositions);
   walkStateRef.current = walkState;
   idleAnimationIdsRef.current = idleAnimationIds;
   animationIdsRef.current = animationIds;
   animationCommandRef.current = animationCommand;
+  onAnimationFinishedRef.current = onAnimationFinished;
+  lookDownRef.current = lookDown;
+  showPalmControlsRef.current = showPalmControls;
+  onPalmPositionsRef.current = onPalmPositions;
   const stateRef = useRef<{
     host: THREE.Group;
     active: AnimatedAvatar | null;
@@ -76,8 +94,8 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
     // integrated GPUs at desktop-companion window sizes.
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    // The albedo is baked from the approved Blender preview.  Do not apply a
-    // second filmic curve in Electron or the calibrated texture will shift.
+    // Preserve Observer's original material response without an extra filmic
+    // curve in Electron.
     renderer.toneMapping = THREE.NoToneMapping;
     renderer.toneMappingExposure = 1;
     let renderedWidth = element.clientWidth;
@@ -158,6 +176,16 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
       // a blank companion window.
       if (active && !contextLost) {
         active.update(now / 1000, delta);
+        if (showPalmControlsRef.current) {
+          const palms = active.getPalmNodes?.();
+          if (palms) {
+            const project = (node: THREE.Object3D) => {
+              const position = node.getWorldPosition(new THREE.Vector3()).project(camera);
+              return { x: (position.x + 1) * renderedWidth / 2, y: (1 - position.y) * renderedHeight / 2 };
+            };
+            onPalmPositionsRef.current({ left: project(palms.left), right: project(palms.right) });
+          }
+        }
         renderer.render(scene, camera);
       }
       frame = requestAnimationFrame(draw);
@@ -228,7 +256,13 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
       onAvatarError('The bundled YLW VRM could not be resolved. The legacy avatar will not be substituted.');
       return;
     }
-    void loadObserverVrm(avatarUrl, idleAnimationIdsRef.current, animationIdsRef.current)
+    void loadObserverVrm(
+      avatarUrl,
+      idleAnimationIdsRef.current,
+      animationIdsRef.current,
+      (id) => onAnimationFinishedRef.current(id),
+      () => lookDownRef.current,
+    )
       .then((avatar) => {
         if (cancelled) {
           avatar.dispose?.();
@@ -264,6 +298,8 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
 
 const DEFAULT_IDLE_ANIMATION = 'idle/happy-idle.vrma';
 const WALK_ANIMATION = 'moves/walk.vrma';
+const ARMS_CROSSED_ANIMATION = 'idle/arms-crossed.vrma';
+const SIT_DOWN_ANIMATION = 'moves/sit-down.vrma';
 const CROSS_FADE_SECONDS = 0.26;
 
 /**
@@ -271,7 +307,13 @@ const CROSS_FADE_SECONDS = 0.26;
  * It leaves imported materials and geometry alone and maps downloaded VRMA
  * clips onto Observer's humanoid through three-vrm-animation.
  */
-async function loadObserverVrm(url: string, idleAnimationIds: string[], animationIds: string[]): Promise<AnimatedAvatar> {
+async function loadObserverVrm(
+  url: string,
+  idleAnimationIds: string[],
+  animationIds: string[],
+  onAnimationFinished: (id: string) => void,
+  shouldLookDown: () => boolean,
+): Promise<AnimatedAvatar> {
   const loader = new GLTFLoader();
   loader.register((parser) => new VRMLoaderPlugin(parser));
   const gltf = await loader.loadAsync(url);
@@ -291,11 +333,31 @@ async function loadObserverVrm(url: string, idleAnimationIds: string[], animatio
   const turnRoot = new THREE.Group();
   turnRoot.name = 'Observer full-body locomotion pivot';
   turnRoot.add(vrm.scene);
-  const player = new VrmAnimationPlayer(vrm, idleAnimationIds);
-  // The clips required for a normal locomotion transition are cached before
-  // autonomous movement is eligible to begin. Other downloaded clips remain
+  const player = new VrmAnimationPlayer(vrm, idleAnimationIds, onAnimationFinished);
+  const leftPalm = vrm.humanoid?.getRawBoneNode('leftHand');
+  const rightPalm = vrm.humanoid?.getRawBoneNode('rightHand');
+  const typingBones = [
+    // Observer's positive X pitch exposes the back/top of the head. Negative
+    // X keeps the face toward the viewer while glancing down; Y adds a small,
+    // natural side angle toward the text composer.
+    {
+      bone: vrm.humanoid?.getRawBoneNode('neck'),
+      pitch: -0.42,
+      yaw: 0.24,
+    },
+    {
+      bone: vrm.humanoid?.getRawBoneNode('head'),
+      pitch: -0.3,
+      yaw: 0.16,
+    },
+  ].filter((entry): entry is {
+    bone: THREE.Object3D;
+    pitch: number;
+    yaw: number;
+  } => Boolean(entry.bone));
+  // The stationary routine is cached up front. Other downloaded clips remain
   // lazy so the overlay stays light on integrated GPUs.
-  void player.preload([DEFAULT_IDLE_ANIMATION, WALK_ANIMATION]);
+  void player.preload([DEFAULT_IDLE_ANIMATION, ARMS_CROSSED_ANIMATION, SIT_DOWN_ANIMATION]);
   if (new URLSearchParams(window.location.search).get('animationTest') === '1') {
     const failures = await player.validateAll(animationIds);
     console.info(`[YLW] VRMA Observer compatibility test: ${animationIds.length - failures.length}/${animationIds.length} clips loaded.`);
@@ -309,13 +371,13 @@ async function loadObserverVrm(url: string, idleAnimationIds: string[], animatio
   let acknowledgedTurn = -1;
   let previousWalkSequence = -1;
   let previousWalkPhase: WalkState['phase'] | null = null;
-  let nextIdleVariation = performance.now() + idleDelay();
 
   return {
     root: turnRoot,
     play: (id, loop) => player.play(id, loop),
     pause: () => player.pause(),
     returnToIdle: () => player.returnToIdle(),
+    getPalmNodes: () => leftPalm && rightPalm ? { left: leftPalm, right: rightPalm } : null,
     react: () => { void player.play('reaction/clap.vrma', false); },
     update: (_elapsed, delta) => {
       const walkState = turnRoot.userData.ylwWalkState as WalkState | undefined;
@@ -342,16 +404,18 @@ async function loadObserverVrm(url: string, idleAnimationIds: string[], animatio
         if (walkState.phase === 'WALKING') void player.play(WALK_ANIMATION, true);
         if (walkState.phase === 'STOPPING' || walkState.phase === 'IDLE') void player.returnToIdle();
       }
-      if (walkState?.phase === 'IDLE' && player.isIdleLoop() && performance.now() >= nextIdleVariation) {
-        const choices = idleAnimationIds.length ? idleAnimationIds : [DEFAULT_IDLE_ANIMATION];
-        void player.play(choices[Math.floor(Math.random() * choices.length)], true);
-        nextIdleVariation = performance.now() + idleDelay();
-      }
-
       const hoverLift = turnRoot.userData.ylwHovered ? 0.055 : 0;
       vrm.scene.position.y += (baseY + hoverLift - vrm.scene.position.y) * Math.min(1, delta * 9);
       player.update(delta);
       vrm.update(delta);
+      // Observer renders from raw Mixamo bones. Apply the front-facing typing
+      // glance after every VRM update so animations cannot cancel it.
+      for (const entry of typingBones) {
+        if (shouldLookDown()) {
+          entry.bone.rotateX(entry.pitch);
+          entry.bone.rotateY(entry.yaw);
+        }
+      }
     },
     dispose: () => {
       player.dispose();
@@ -368,12 +432,19 @@ class VrmAnimationPlayer {
   private current: { id: string; action: THREE.AnimationAction; loop: boolean } | null = null;
   private requestVersion = 0;
 
-  constructor(private readonly vrm: VRM, private readonly idleIds: string[]) {
+  constructor(
+    private readonly vrm: VRM,
+    private readonly idleIds: string[],
+    private readonly onAnimationFinished: (id: string) => void,
+  ) {
     this.mixer = new THREE.AnimationMixer(vrm.scene);
     this.loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
     this.mixer.addEventListener('finished', (event) => {
       const action = (event as { action: THREE.AnimationAction }).action;
-      if (this.current?.action === action && !this.current.loop) void this.returnToIdle();
+      if (this.current?.action === action && !this.current.loop) {
+        const finishedId = this.current.id;
+        void this.returnToIdle().then(() => this.onAnimationFinished(finishedId));
+      }
     });
   }
 
@@ -495,10 +566,6 @@ function removeHorizontalRootMotion(clip: THREE.AnimationClip, vrm: VRM): THREE.
     return result;
   });
   return new THREE.AnimationClip(clip.name, clip.duration, tracks, clip.blendMode);
-}
-
-function idleDelay(): number {
-  return 28000 + Math.random() * 27000;
 }
 
 function disposeObject(root: THREE.Object3D): void {

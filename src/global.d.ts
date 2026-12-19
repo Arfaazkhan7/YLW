@@ -21,6 +21,7 @@ declare global {
         moveBy: (x: number, y: number) => void;
         setDragging: (active: boolean) => void;
         setInteractionPaused: (active: boolean) => void;
+        captureOutsideClicks: (active: boolean) => void;
         setInteractionRegions: (regions: YlwInteractionRegion[]) => void;
         testWalk: (direction: WalkDirection) => void;
         getWalkState: () => Promise<WalkState>;
@@ -39,7 +40,7 @@ declare global {
   }
 
   interface YlwSettings {
-    schemaVersion: 3;
+    schemaVersion: 4;
     avatarKind: 'observer' | 'vrm';
     avatarPath?: string;
     clickThrough: boolean;
@@ -52,7 +53,7 @@ declare global {
 
   interface YlwAnimationAsset {
     id: string;
-    category: 'dance' | 'greetings' | 'idle' | 'moves' | 'reaction';
+    category: 'dance' | 'greetings' | 'idle' | 'moves' | 'reaction' | 'custom';
     name: string;
     duration: number | null;
     formatVersion: string | null;

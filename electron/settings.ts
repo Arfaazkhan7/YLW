@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 export type AvatarKind = 'observer' | 'vrm';
 
 export interface AppSettings {
-  schemaVersion: 3;
+  schemaVersion: 4;
   avatarKind: AvatarKind;
   avatarPath?: string;
   clickThrough: boolean;
@@ -17,7 +17,7 @@ export interface AppSettings {
 }
 
 const defaults: AppSettings = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   avatarKind: 'observer',
   clickThrough: false,
   autonomousWalking: true,
@@ -47,7 +47,7 @@ export class SettingsStore {
     const next: AppSettings = {
       ...this.value,
       ...patch,
-      schemaVersion: 3,
+      schemaVersion: 4,
     };
 
     next.avatarScale = clamp(Number(next.avatarScale) || 1, 0.7, 1.35);
@@ -75,23 +75,24 @@ export class SettingsStore {
   }
 
   private sanitise(value: Partial<AppSettings>): AppSettings {
-    // Schema 1 pointed at the manually reconstructed YLW avatar, including
-    // user selections persisted while that experiment was active. The model
-    // files remain untouched, but the first Observer release deliberately
-    // starts from the new bundled asset instead of silently reviving either.
+    // Schema 1 pointed at the manually reconstructed YLW avatar. Schema 4
+    // changes Ctrl+Shift+Y from a click-through toggle into show/hide, so a
+    // prior click-through preference must not make the new body-click controls
+    // unreachable on the first updated launch.
     const persistedSchemaVersion = (value as { schemaVersion?: number }).schemaVersion;
-    const isLegacySettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3;
+    const isLegacyAvatarSettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3 && persistedSchemaVersion !== 4;
+    const hasPreviousShortcutSemantics = persistedSchemaVersion !== 4;
     return {
       ...defaults,
-      avatarKind: !isLegacySettings && value.avatarKind === 'vrm' && typeof value.avatarPath === 'string' ? 'vrm' : 'observer',
-      avatarPath: !isLegacySettings && typeof value.avatarPath === 'string' ? value.avatarPath : undefined,
-      clickThrough: Boolean(value.clickThrough),
+      avatarKind: !isLegacyAvatarSettings && value.avatarKind === 'vrm' && typeof value.avatarPath === 'string' ? 'vrm' : 'observer',
+      avatarPath: !isLegacyAvatarSettings && typeof value.avatarPath === 'string' ? value.avatarPath : undefined,
+      clickThrough: hasPreviousShortcutSemantics ? false : Boolean(value.clickThrough),
       autonomousWalking: Boolean(value.autonomousWalking),
       avatarScale: clamp(Number(value.avatarScale) || 1, 0.7, 1.35),
       startWithWindows: Boolean(value.startWithWindows),
       lastBounds: value.lastBounds && isValidBounds(value.lastBounds) ? value.lastBounds : undefined,
       lastAvatarPosition: value.lastAvatarPosition && isValidAvatarPosition(value.lastAvatarPosition) ? value.lastAvatarPosition : undefined,
-      schemaVersion: 3,
+      schemaVersion: 4,
     };
   }
 

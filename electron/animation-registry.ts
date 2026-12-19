@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
-export const ANIMATION_CATEGORIES = ['dance', 'greetings', 'idle', 'moves', 'reaction'] as const;
+export const ANIMATION_CATEGORIES = ['dance', 'greetings', 'idle', 'moves', 'reaction', 'custom'] as const;
 export type AnimationCategory = typeof ANIMATION_CATEGORIES[number];
 
 export interface AnimationAsset {
@@ -39,9 +39,12 @@ export function createAnimationRegistry(root: string): AnimationRegistry {
   const paths = new Map<string, string>();
 
   for (const category of ANIMATION_CATEGORIES) {
-    const directory = join(root, category);
+    // The supplied library uses an uppercase `Custom` directory. Keep the
+    // public category stable while preserving its original on-disk filename.
+    const directoryName = category === 'custom' ? 'Custom' : category;
+    const directory = join(root, directoryName);
     if (!existsSync(directory)) {
-      issues.push({ path: category, message: 'Category directory is missing.' });
+      issues.push({ path: directoryName, message: 'Category directory is missing.' });
       continue;
     }
     for (const filePath of walk(directory)) {
@@ -57,7 +60,7 @@ export function createAnimationRegistry(root: string): AnimationRegistry {
         animations.push({
           id,
           category,
-          name: prettifyName(assetPath.slice(category.length + 1).replace(/\.vrma$/i, '')),
+          name: prettifyName(assetPath.slice(assetPath.indexOf('/') + 1).replace(/\.vrma$/i, '')),
           duration,
           formatVersion: typeof vrmAnimation.specVersion === 'string' ? vrmAnimation.specVersion : null,
         });

@@ -94,7 +94,7 @@ electron_1.app.whenReady().then(() => {
     const search = new URLSearchParams();
     if (isDevelopment && process.env.YLW_ANIMATION_TEST === '1')
         search.set('animationTest', '1');
-    if (visualTest === 'stationary-walk')
+    if (visualTest)
         search.set('visualTest', visualTest);
     const url = search.size ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}${search}` : baseUrl;
     developmentUrl = url;
@@ -121,8 +121,20 @@ electron_1.app.whenReady().then(() => {
     createTray();
     registerIpc();
     electron_1.globalShortcut.register('CommandOrControl+Shift+Y', () => {
-        const current = settings.get();
-        updateSettings({ clickThrough: !current.clickThrough });
+        const overlay = companion.get();
+        if (!overlay || overlay.isDestroyed())
+            return;
+        if (settings.get().clickThrough) {
+            // Click-through deliberately makes the overlay ignore every mouse
+            // event. The global shortcut is therefore the reliable escape hatch:
+            // one press restores body interaction without hiding the companion.
+            updateSettings({ clickThrough: false });
+            companion.show();
+        }
+        else if (overlay.isVisible())
+            companion.hide();
+        else
+            companion.show();
     });
 });
 function captureDevelopmentRenderer(window, url) {
@@ -183,6 +195,7 @@ function registerIpc() {
         companion.setDragging(Boolean(active));
     });
     electron_1.ipcMain.on('window:interaction-paused', (_event, active) => companion.setAutonomousPaused(Boolean(active)));
+    electron_1.ipcMain.on('window:capture-outside-clicks', (_event, active) => companion.setCaptureOutsideClicks(Boolean(active)));
     electron_1.ipcMain.on('window:interaction-regions', (_event, input) => {
         if (!Array.isArray(input))
             return;
@@ -333,7 +346,7 @@ function rebuildTrayMenu() {
             click: () => updateSettings({ clickThrough: !settings.get().clickThrough }),
         },
         {
-            label: 'Autonomous behaviour', type: 'checkbox', checked: current.autonomousWalking,
+            label: 'Idle routine (stays in place)', type: 'checkbox', checked: current.autonomousWalking,
             click: () => updateSettings({ autonomousWalking: !settings.get().autonomousWalking }),
         },
         {
