@@ -65,6 +65,13 @@ const { discoverBrowserProfiles, isSafeProfileId } = require('../dist-electron/t
     }, () => ({ applicationControlEnabled: true }), () => {});
     const partialPlan = partial.plan(new LocalIntentRouter().route('open calculator then open notepad'));
     assert.equal((await partial.execute(partialPlan.id)).status, 'partial');
+    let blockedFollowupCalls = 0;
+    const unverified = new WorkflowEngine(new SecurityEngine(), {
+      execute: async () => { blockedFollowupCalls += 1; return { verified: false, partial: true, message: 'Request sent; outcome unknown.' }; },
+    }, () => ({ applicationControlEnabled: true }), () => {});
+    const unverifiedPlan = unverified.plan(new LocalIntentRouter().route('open calculator then open notepad'));
+    assert.equal((await unverified.execute(unverifiedPlan.id)).status, 'partial');
+    assert.equal(blockedFollowupCalls, 1);
     const cancelling = new WorkflowEngine(new SecurityEngine(), {
       execute: (_id, _input, _settings, signal) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })),
     }, () => ({ applicationControlEnabled: true }), () => {});

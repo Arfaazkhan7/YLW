@@ -6,6 +6,7 @@
 - Browser tool validation rejects profile path traversal and non-HTTP(S) URLs. Explicit browser/profile public-URL requests now pass through the local intent router and task policy. Page load and tab state remain unverified; no successful browser navigation is claimed.
 - Task execution rejects duplicate runs, aborts on timeout, and reports cancellation. The Phase 3 regression suite exercised duplicate prevention and cancellation.
 - Supported multi-step requests now queue sequential steps with dependencies; a test verified `open calculator then open notepad` ordering and truthful partial status when the second step fails. This is a local workflow test with controlled executors, not a claim of two live app launches.
+- An unverified partial result stops dependent steps and does not emit a `result-verified` event. A regression test confirmed that the second step is not invoked.
 - Confirmation-required task execution now prompts from Electron main; the renderer cannot provide a confirmation flag. The chat Stop button cancels the current local task.
 - Local speech transcription now submits recognized text to the same chat and local task pipeline. The actual microphone and offline model were not available for live speech testing.
 

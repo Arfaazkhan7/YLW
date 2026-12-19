@@ -41,8 +41,11 @@ export class WorkflowEngine {
           this.event(task, 'target-discovered', 'Accessible target discovered locally.', step.id, target.id);
           if (target.bounds) this.event(task, 'target-bounds-available', 'Accessible target bounds are available locally.', step.id, target.id, target.bounds);
         }
-        step.status = 'completed'; this.event(task, 'action-executed', result.message, step.id); this.event(task, 'result-verified', result.message, step.id);
-        task.message = result.message; task.status = result.partial ? 'partial' : 'completed';
+        step.status = 'completed'; this.event(task, 'action-executed', result.message, step.id);
+        task.message = result.message;
+        if (result.partial || !result.verified) { task.status = 'partial'; return snapshot(task); }
+        this.event(task, 'result-verified', result.message, step.id);
+        task.status = 'completed';
       }
       this.event(task, 'task-completed', task.message); return snapshot(task);
     } catch (error) { const activeStep = task.steps.find((step) => step.status === 'running'); return timedOut ? this.failed(task, activeStep, 'Task step timed out.') : controller.signal.aborted ? this.cancelled(task, activeStep) : this.failed(task, activeStep, error instanceof Error ? error.message : 'Task failed.'); }
