@@ -76,7 +76,7 @@ app.whenReady().then(async () => {
   } finally {
     try { execFileSync('taskkill', ['/PID', String(browser.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* Already closed. */ }
     await new Promise((resolve) => setTimeout(resolve, 350));
-    fs.rmSync(temporaryRoot, { recursive: true, force: true });
+    fs.rmSync(temporaryRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 });
     server.close();
   }
   app.quit();

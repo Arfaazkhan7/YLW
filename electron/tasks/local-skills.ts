@@ -30,6 +30,9 @@ export class LocalSkills {
     if (id === 'browser.open-public') return this.url(String(input.url), input.browser, input.profileId, signal);
     if (id === 'browser.discover-profiles') return this.browserProfiles(signal);
     if (id === 'browser.navigate') return this.navigateBrowser(input, signal);
+    if (id === 'browser.youtube-search') return this.youtubeSearch(input, signal);
+    if (id === 'browser.youtube-play-video') return this.youtubePlayVideo(input, settings, signal);
+    if (id === 'browser.youtube-latest') return this.youtubeLatest(input, settings, signal);
     if (id === 'browser.list-tabs' || id === 'browser.new-tab' || id === 'browser.select-tab' || id === 'browser.close-tab') return this.browserTabAction(id, input, signal);
     if (id === 'media.current' || id === 'media.play' || id === 'media.pause' || id === 'media.toggle') {
       if (!this.media) return { verified: false, message: 'Local Windows media support is unavailable.' };
@@ -170,6 +173,112 @@ export class LocalSkills {
     }
     return { verified: false, partial: true, message: 'Navigation was requested, but the browser address and changed page title could not both be verified.' };
   }
+  private async youtubeSearch(input: Record<string, unknown>, signal: AbortSignal): Promise<SkillResult> {
+    const query = String(input.query ?? '').trim();
+    if (!query || query.length > 120) return { verified: false, message: 'Provide a short public YouTube search query.' };
+    const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+    const navigated = await this.navigateBrowser({ browser: input.browser, handle: input.handle, url, expectedTitle: 'YouTube' }, signal);
+    if (!navigated.verified) return navigated;
+    const selected = await this.browserWindow(input.browser as BrowserId, input.handle, signal);
+    if (!selected.handle) return { verified: false, message: selected.error ?? 'Browser window unavailable.' };
+    const controls = await this.browserControls(selected.handle, signal);
+    if (!controls) return { verified: false, partial: true, message: 'YouTube opened, but accessible search results were unavailable.' };
+    const videos = controls.filter((item) => item.ControlType === 'ControlType.Hyperlink' && item.AutomationId === 'video-title').map((item) => item.Name).slice(0, 5);
+    return { verified: true, message: videos.length ? `YouTube results for ${query}: ${videos.join('; ')}.` : `YouTube search opened for ${query}; no video titles were accessible in the first results.`, data: { videos } };
+  }
+  private async youtubePlayVideo(input: Record<string, unknown>, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
+    const titlePrefix = String(input.titlePrefix ?? '').trim();
+    const search = await this.youtubeSearch({ browser: input.browser, handle: input.handle, query: titlePrefix }, signal);
+    if (!search.verified) return search;
+    const selected = await this.browserWindow(input.browser as BrowserId, input.handle, signal);
+    if (!selected.handle) return { verified: false, message: selected.error ?? 'Browser window unavailable.' };
+    let matches: AccessibleControl[] = [];
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const controls = await this.browserControls(selected.handle, signal);
+      matches = (controls ?? []).filter((item) => item.ControlType === 'ControlType.Hyperlink' && item.AutomationId === 'video-title' && item.Name.toLowerCase().startsWith(titlePrefix.toLowerCase()));
+      if (matches.length) break;
+      await delay(400, signal);
+    }
+    if (matches.length !== 1) return { verified: false, partial: true, message: matches.length ? 'Multiple video titles match. Please give a longer title.' : 'No visible video title matched. Please refine the request.' };
+    return this.playAccessibleVideo(input.browser as BrowserId, selected.handle, matches[0].Name, settings, signal);
+  }
+  private async youtubeLatest(input: Record<string, unknown>, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
+    const channelName = String(input.channel ?? '').trim();
+    const search = await this.youtubeSearch({ browser: input.browser, handle: input.handle, query: channelName }, signal);
+    if (!search.verified) return search;
+    const browser = input.browser as BrowserId;
+    const selected = await this.browserWindow(browser, input.handle, signal);
+    if (!selected.handle) return { verified: false, message: selected.error ?? 'Browser window unavailable.' };
+    const handle = selected.handle;
+    let matches: AccessibleControl[] = [];
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const controls = await this.browserControls(handle, signal);
+      matches = (controls ?? []).filter((item) => item.ControlType === 'ControlType.Hyperlink' && (item.AutomationId === 'main-link' || /@\S+.*(?:subscribers?|videos?)/i.test(item.Name)) && accessibleChannelName(item.Name).toLowerCase() === channelName.toLowerCase());
+      if (matches.length) break;
+      await delay(300, signal);
+    }
+    if (matches.length !== 1) return { verified: false, partial: true, message: matches.length ? 'Multiple matching channels are visible. Please specify a unique channel.' : `No exact accessible channel named ${channelName} was found.` };
+    const channel = matches[0];
+    const channelPrefix = channel.Name.split('•')[0].slice(0, 100).trim();
+    const opened = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'invoke', handle, target: { ...(channel.AutomationId ? { automationId: channel.AutomationId } : {}), namePrefix: channelPrefix, controlType: 'hyperlink' } }, signal);
+    if (!opened.Ok) return { verified: false, message: `Channel selection failed: ${opened.Message}` };
+    if (!await this.waitForAddress(handle, (url) => /youtube\.com$/i.test(url.hostname) && /^\/(?:@[^/]+|channel\/[^/]+|c\/[^/]+)/i.test(url.pathname), signal))
+      return { verified: false, partial: true, message: 'The channel was invoked, but its YouTube page was not verified.' };
+    let videosVerified = false;
+    let videosMessage = 'The requested Videos tab was unavailable.';
+    for (let attempt = 0; attempt < 3 && !videosVerified; attempt += 1) {
+      const videos = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'select-tab', handle, target: { name: 'Videos', controlType: 'tabitem' } }, signal);
+      videosMessage = videos.Message;
+      // Chromium can navigate asynchronously while SelectionItem.IsSelected
+      // is still false. The /videos address is the required postcondition.
+      videosVerified = await this.waitForAddress(handle, (url) => /youtube\.com$/i.test(url.hostname) && /\/videos\/?$/i.test(url.pathname), signal, 12);
+    }
+    if (!videosVerified) return { verified: false, partial: true, message: `The channel Videos tab was not verified: ${videosMessage}` };
+    const latest = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'select-tab', handle, target: { name: 'Latest', controlType: 'tabitem' } }, signal);
+    if (!latest.Ok) return { verified: false, partial: true, message: `The channel Latest sort was not verified: ${latest.Message}` };
+    let firstVideo: AccessibleControl | undefined;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const controls = await this.browserControls(handle, signal);
+      const latestIndex = controls?.findIndex((item) => item.ControlType === 'ControlType.TabItem' && item.Name === 'Latest') ?? -1;
+      firstVideo = latestIndex >= 0 ? controls?.slice(latestIndex + 1).find((item) => item.ControlType === 'ControlType.Hyperlink' && /\b(?:minute|second|hour)s?\b/i.test(item.Name)) : undefined;
+      if (firstVideo) break;
+      await delay(300, signal);
+    }
+    if (!firstVideo) return { verified: false, partial: true, message: 'Latest was selected, but no first video link was accessible.' };
+    return this.playAccessibleVideo(browser, handle, firstVideo.Name, settings, signal);
+  }
+  private async playAccessibleVideo(browser: BrowserId, handle: number, name: string, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
+    const target = { name, controlType: 'hyperlink' as const };
+    const scrolled = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'scroll-into-view', handle, target }, signal);
+    if (!scrolled.Ok) return { verified: false, message: scrolled.Message };
+    const opened = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'invoke', handle, target }, signal);
+    if (!opened.Ok) return { verified: false, message: opened.Message };
+    if (!await this.waitForAddress(handle, (url) => /youtube\.com$/i.test(url.hostname) && url.pathname === '/watch' && Boolean(url.searchParams.get('v')), signal))
+      return { verified: false, partial: true, message: 'The video link was invoked, but a YouTube watch page was not verified.' };
+    if (!settings.mediaAwarenessEnabled || !this.media) return { verified: false, partial: true, message: 'The YouTube watch page opened; enable Local media awareness to verify playback.' };
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const state = await this.media.request('snapshot', signal);
+      if (state.ok && state.available && state.status === 'Playing' && (browser === 'chrome' ? /chrome/i : /edge/i).test(state.application ?? '') && state.title && name.toLowerCase().startsWith(state.title.toLowerCase()))
+        return { verified: true, message: `YouTube playback verified for ${state.title}.`, data: { title: state.title, application: state.application, status: state.status } };
+      await delay(400, signal);
+    }
+    return { verified: false, partial: true, message: 'The YouTube watch page opened, but matching media playback was not verified.' };
+  }
+  private async browserControls(handle: number, signal: AbortSignal): Promise<AccessibleControl[] | undefined> {
+    const result = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'controls', handle, maxElements: 200 }, signal);
+    return result.Ok && Array.isArray(result.Data) ? result.Data.filter(isAccessibleControl) : undefined;
+  }
+  private async waitForAddress(handle: number, expected: (url: URL) => boolean, signal: AbortSignal, attempts = 24): Promise<boolean> {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      const address = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'read-value', handle, target: { namePrefix: 'Address and search bar', controlType: 'edit' } }, signal);
+      if (address.Ok && isRecord(address.Data) && typeof address.Data.value === 'string') {
+        try { if (expected(new URL(/^https?:\/\//i.test(address.Data.value) ? address.Data.value : `https://${address.Data.value}`))) return true; }
+        catch { /* Browser may still be navigating. */ }
+      }
+      await delay(250, signal);
+    }
+    return false;
+  }
   private async browserWindow(browser: BrowserId, requestedHandle: unknown, signal: AbortSignal): Promise<{ handle?: number; title?: string; error?: string }> {
     const result = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'windows', maxElements: 200 }, signal);
     if (!result.Ok || !Array.isArray(result.Data)) return { error: result.Message };
@@ -207,6 +316,19 @@ export class LocalSkills {
   private async transfer(source: string, destination: string, settings: AppSettings, move: boolean): Promise<SkillResult> { const from = this.policy.evaluate(source, settings.allowedDirectories, 'read'); const to = this.policy.evaluate(destination, settings.allowedDirectories, 'copy'); if (!from.allowed || !from.canonicalPath) return { verified: false, message: from.reason }; if (!to.allowed || !to.canonicalPath) return { verified: false, message: to.reason }; if (existsSync(to.canonicalPath)) return { verified: false, message: 'Destination exists; overwrite is blocked.' }; if (move) await rename(from.canonicalPath, to.canonicalPath); else await copyFile(from.canonicalPath, to.canonicalPath); return { verified: existsSync(to.canonicalPath), message: `${move ? 'Moved' : 'Copied'} ${basename(to.canonicalPath)}.` }; }
 }
 function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === 'object' && !Array.isArray(value); }
+type AccessibleControl = { Name: string; AutomationId: string; ControlType: string };
+function isAccessibleControl(value: unknown): value is AccessibleControl {
+  return isRecord(value) && typeof value.Name === 'string' && typeof value.AutomationId === 'string' && typeof value.ControlType === 'string';
+}
+function accessibleChannelName(label: string): string { return label.split(/\s+@|•/)[0].replace(/\s+Verified$/i, '').trim(); }
+function delay(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new Error('Task cancelled.'));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { signal.removeEventListener('abort', cancel); resolve(); }, ms);
+    const cancel = () => { clearTimeout(timer); reject(new Error('Task cancelled.')); };
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+}
 function isWindowRecord(value: unknown): value is { handle: number; process: string; title: string; bounds: { X: number; Y: number; Width: number; Height: number } } {
   if (!isRecord(value) || !isRecord(value.bounds)) return false;
   const bounds = value.bounds;
@@ -215,7 +337,10 @@ function isWindowRecord(value: unknown): value is { handle: number; process: str
 function sameVisibleAddress(value: string, destination: URL): boolean {
   try {
     const visible = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
-    return visible.hostname.toLowerCase() === destination.hostname.toLowerCase() && visible.pathname.replace(/\/$/, '') === destination.pathname.replace(/\/$/, '') && visible.search === destination.search;
+    const visibleHost = visible.hostname.toLowerCase();
+    const expectedHost = destination.hostname.toLowerCase();
+    const sameHost = visibleHost === expectedHost || [visibleHost, expectedHost].every((host) => host === 'youtube.com' || host === 'www.youtube.com');
+    return sameHost && visible.pathname.replace(/\/$/, '') === destination.pathname.replace(/\/$/, '') && visible.search === destination.search;
   } catch { return false; }
 }
 async function scan(root: string, needle: string, signal: AbortSignal, results: string[], depth: number): Promise<void> { if (depth > 5 || results.length >= 100 || signal.aborted) return; for (const entry of await readdir(root, { withFileTypes: true })) { if (signal.aborted) throw new Error('Cancelled.'); const next = join(root, entry.name); if (entry.isSymbolicLink()) continue; if (entry.isDirectory()) await scan(next, needle, signal, results, depth + 1); else if (!needle || entry.name.toLowerCase().includes(needle)) results.push(next); if (results.length >= 100) break; } }

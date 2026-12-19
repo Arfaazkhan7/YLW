@@ -19,6 +19,8 @@ export type LocalEntities = {
   browser?: 'chrome' | 'edge';
   profileId?: string;
   tabTitlePrefix?: string;
+  channelName?: string;
+  videoTitle?: string;
   reminderTitle?: string;
   reminderDueAt?: string;
   reminderId?: string;

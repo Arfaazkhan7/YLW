@@ -10,7 +10,7 @@ const { RestrictedFilesystemPolicy } = require('../dist-electron/local/filesyste
 const { UiAutomationService } = require('../dist-electron/native/uia-service.js');
 
 const root = path.resolve(__dirname, '..');
-const helper = path.join(root, 'native', 'YlwUiAutomation', 'publish', 'YlwUiAutomation.exe');
+const helper = process.env.YLW_NATIVE_HELPER_TEST || path.join(root, 'native', 'YlwUiAutomation', 'publish', 'YlwUiAutomation.exe');
 const browserId = process.env.YLW_BROWSER_SMOKE === 'edge' ? 'edge' : 'chrome';
 const executable = browserId === 'edge' ? 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe' : 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const processName = browserId === 'edge' ? 'msedge' : 'chrome';
@@ -39,7 +39,7 @@ app.whenReady().then(async () => {
     }
     assert.ok(window, `The isolated ${browserId} window did not show the local YLW page.`);
     const address = await automation.request({ id: `browser-${++sequence}`, operation: 'read-value', handle: window.handle, target: { namePrefix: 'Address and search bar', controlType: 'edit' } });
-    assert.equal(address.Ok, true, address.Message);
+    assert.equal(address.Ok, true, JSON.stringify({ message: address.Message, diagnostics: address.Data }));
     assert.match(address.Data.value, /^127\.0\.0\.1:5173\/?|^http:\/\/127\.0\.0\.1:5173\//);
     const skill = new LocalSkills(new RestrictedFilesystemPolicy(), automation);
     const signal = new AbortController().signal;
@@ -62,7 +62,7 @@ app.whenReady().then(async () => {
   } finally {
     try { execFileSync('taskkill', ['/PID', String(browser.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* Browser may have closed itself. */ }
     await new Promise((resolve) => setTimeout(resolve, 350));
-    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 });
     server.close();
   }
   app.quit();

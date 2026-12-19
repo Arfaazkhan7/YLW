@@ -33,7 +33,7 @@ export class WorkflowEngine {
         this.event(task, 'action-requested', decision.reason, step.id);
         if (!decision.allowed) return this.failed(task, step, decision.reason);
         if (decision.requiresConfirmation && confirmedStepId !== step.id) { step.status = 'awaiting-confirmation'; task.status = 'awaiting-confirmation'; task.message = decision.reason; return snapshot(task); }
-        const result = await withTimeout(this.skills.execute(step.toolId, step.input, this.settings(), controller.signal), 15_000, controller, () => { timedOut = true; });
+        const result = await withTimeout(this.skills.execute(step.toolId, step.input, this.settings(), controller.signal), this.security.tools.get(step.toolId)?.timeoutMs ?? 15_000, controller, () => { timedOut = true; });
         if (controller.signal.aborted) return this.cancelled(task, step);
         if (!result.verified && !result.partial) return this.failed(task, step, result.message);
         const target = targetDetails(result.data);
@@ -71,6 +71,9 @@ function planStep(intent: LocalIntent): TaskStep | undefined {
   else if (intent.kind === 'application-control' && action === 'switch' && e.application) { toolId = 'application.switch'; input = { application: e.application }; }
   else if (intent.kind === 'application-control' && e.application) { toolId = 'application.open'; input = { application: e.application }; }
   else if (intent.kind === 'browser-operation' && action === 'discover-profiles') { toolId = 'browser.discover-profiles'; }
+  else if (intent.kind === 'browser-operation' && action === 'youtube-search' && e.searchQuery) { toolId = 'browser.youtube-search'; input = { browser: e.browser ?? 'chrome', query: e.searchQuery }; }
+  else if (intent.kind === 'browser-operation' && action === 'youtube-play-video' && e.videoTitle) { toolId = 'browser.youtube-play-video'; input = { browser: e.browser ?? 'chrome', titlePrefix: e.videoTitle }; }
+  else if (intent.kind === 'browser-operation' && action === 'youtube-latest' && e.channelName) { toolId = 'browser.youtube-latest'; input = { browser: e.browser ?? 'chrome', channel: e.channelName }; }
   else if (intent.kind === 'browser-operation' && action === 'navigate' && e.browser && e.website) { toolId = 'browser.navigate'; input = { browser: e.browser, url: /^https?:\/\//i.test(e.website) ? e.website : `https://${e.website}`, ...(/^(?:https?:\/\/)?(?:www\.)?youtube\.com(?:\/|$)/i.test(e.website) ? { expectedTitle: 'YouTube' } : {}) }; }
   else if (intent.kind === 'browser-operation' && ['list-tabs', 'new-tab', 'select-tab', 'close-tab'].includes(action ?? '') && e.browser) {
     toolId = `browser.${action}`;

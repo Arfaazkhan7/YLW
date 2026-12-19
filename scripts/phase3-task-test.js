@@ -89,6 +89,16 @@ const { discoverBrowserProfiles, isSafeProfileId } = require('../dist-electron/t
     assert.equal(mediaRouter.route('pause media').entities.action, 'media-pause');
     assert.equal(mediaRouter.route('resume media').entities.action, 'media-play');
     assert.equal(new SafeToolRegistry().validate('media.pause', {}).tool?.permission, 'media-awareness');
+    const youtubeRouter = new LocalIntentRouter();
+    const latestYoutube = youtubeRouter.route('play the latest video from OpenAI on YouTube in Chrome');
+    assert.equal(latestYoutube.cloudAllowed, false);
+    assert.equal(latestYoutube.entities.channelName, 'OpenAI');
+    assert.equal(tabEngine.plan(latestYoutube).steps[0].toolId, 'browser.youtube-latest');
+    const videoYoutube = youtubeRouter.route('play GPT-Live 1.2 on YouTube');
+    assert.equal(videoYoutube.entities.videoTitle, 'GPT-Live 1.2');
+    assert.equal(tabEngine.plan(videoYoutube).steps[0].toolId, 'browser.youtube-play-video');
+    assert.equal(youtubeRouter.route('search YouTube for OpenAI').entities.searchQuery, 'OpenAI');
+    assert.equal(new SafeToolRegistry().validate('browser.youtube-search', { browser: 'chrome', query: 'C:\\private\\file.txt' }).tool, undefined);
     const browserRoot = path.join(root, 'Google', 'Chrome', 'User Data');
     fs.mkdirSync(path.join(browserRoot, 'Default'), { recursive: true });
     fs.mkdirSync(path.join(browserRoot, 'Profile 2'), { recursive: true });

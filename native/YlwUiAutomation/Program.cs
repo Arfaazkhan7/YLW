@@ -69,6 +69,7 @@ try {
   if (request.Target is null) { Write(new Response(false, "This operation requires a structured control target.")); return; }
   var target = FindTarget(root, request.Target, out var targetError);
   if (target is null) { Write(new Response(false, targetError ?? "The requested control was not found.")); return; }
+  if (op == "scroll-into-view") { Write(ScrollIntoView(target)); return; }
   if (!CanAct(target, out var actionError)) { Write(new Response(false, actionError!)); return; }
   if (op == "invoke") { Write(Invoke(root, target, request.Verification)); return; }
   if (op == "set-value") { Write(SetValue(target, request.Text)); return; }
@@ -81,13 +82,17 @@ try {
   Write(new Response(false, "Unsupported native operation."));
 } catch (Exception error) {
   var chain = new List<object>();
-  for (Exception? current = error; current is not null && chain.Count < 6; current = current.InnerException)
+  for (Exception? current = error; current is not null && chain.Count < 16; current = current.InnerException)
     chain.Add(new { type = current.GetType().FullName, message = current.Message, hresult = $"0x{current.HResult:X8}" });
   var frames = new StackTrace(error, false).GetFrames()?.Take(12).Select(frame => {
     var method = frame.GetMethod();
     return method is null ? "unknown" : $"{method.DeclaringType?.FullName}.{method.Name}";
   }).ToArray() ?? Array.Empty<string>();
-  Write(new Response(false, $"Native helper failed: {error.GetBaseException().Message}", new { exceptions = chain, frames }));
+  var baseFrames = new StackTrace(error.GetBaseException(), false).GetFrames()?.Take(12).Select(frame => {
+    var method = frame.GetMethod();
+    return method is null ? "unknown" : $"{method.DeclaringType?.FullName}.{method.Name}";
+  }).ToArray() ?? Array.Empty<string>();
+  Write(new Response(false, $"Native helper failed: {error.GetBaseException().Message}", new { exceptions = chain, frames, baseFrames }));
 }
 
 static object Window(IntPtr handle) {
@@ -131,14 +136,14 @@ static Response Diagnostics() {
 static IEnumerable<Element> Controls(IntPtr handle, int maximum) {
   var root = AutomationElement.FromHandle(handle); var condition = new PropertyCondition(AutomationElement.IsControlElementProperty, true);
   var all = root.FindAll(TreeScope.Descendants, condition); var values = new List<Element>();
-  for (var i = 0; i < Math.Min(all.Count, maximum); i++) { var item = all[i]; var bounds = item.Current.BoundingRectangle; if (bounds.IsEmpty) continue; values.Add(new Element(item.Current.Name, item.Current.AutomationId, item.Current.ControlType.ProgrammaticName, new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height), item.Current.IsEnabled, !item.Current.IsOffscreen)); }
+  for (var i = 0; i < Math.Min(all.Count, 5_000) && values.Count < maximum; i++) { var item = all[i]; var bounds = item.Current.BoundingRectangle; if (bounds.IsEmpty) continue; values.Add(new Element(item.Current.Name, item.Current.AutomationId, item.Current.ControlType.ProgrammaticName, new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height), item.Current.IsEnabled, !item.Current.IsOffscreen)); }
   return values;
 }
 static bool ValidRequest(Request request, out string? reason) {
   reason = null;
   var operation = request.Operation?.ToLowerInvariant();
   if (request.Id is null || request.Id.Length is < 1 or > 80 || !request.Id.All(ch => char.IsLetterOrDigit(ch) || ch is '_' or '-')) { reason = "Invalid request identifier."; return false; }
-  if (operation is not ("diagnostics" or "foreground" or "windows" or "controls" or "focus" or "close-window" or "invoke" or "set-value" or "read-value" or "press-enter" or "scroll" or "select-tab" or "close-tab" or "window-state")) { reason = "Unsupported native operation."; return false; }
+  if (operation is not ("diagnostics" or "foreground" or "windows" or "controls" or "focus" or "close-window" or "invoke" or "set-value" or "read-value" or "press-enter" or "scroll" or "scroll-into-view" or "select-tab" or "close-tab" or "window-state")) { reason = "Unsupported native operation."; return false; }
   if (operation == "close-window" && request.Handle is not > 0) { reason = "Closing requires an explicit window handle."; return false; }
   if (operation == "press-enter" && request.Handle is not > 0) { reason = "Address entry requires an explicit window handle."; return false; }
   if (request.Handle is <= 0) { reason = "Invalid window handle."; return false; }
@@ -201,6 +206,14 @@ static bool CanAct(AutomationElement element, out string? error) {
     if (element.Current.IsOffscreen || element.Current.BoundingRectangle.IsEmpty) { error = "The requested control is not visible."; return false; }
     return true;
   } catch (ElementNotAvailableException) { error = "The requested control is no longer available."; return false; }
+}
+static Response ScrollIntoView(AutomationElement target) {
+  if (!target.Current.IsEnabled) return new Response(false, "The requested control is disabled.");
+  if (target.TryGetCurrentPattern(ScrollItemPattern.Pattern, out var pattern) && pattern is ScrollItemPattern item) item.ScrollIntoView();
+  else target.SetFocus();
+  Thread.Sleep(150);
+  var visible = !target.Current.IsOffscreen && !target.Current.BoundingRectangle.IsEmpty;
+  return new Response(visible, visible ? "The selected control is visible after scrolling." : "The selected control could not be brought into view.", new { target = Describe(target) });
 }
 static Response Invoke(AutomationElement root, AutomationElement target, Verification? verification) {
   if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern) || pattern is not InvokePattern invoke) return new Response(false, "The requested control cannot be invoked safely.");

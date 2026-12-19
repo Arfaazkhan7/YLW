@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { execFile, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 
-export type UiAutomationOperation = 'foreground' | 'windows' | 'controls' | 'focus' | 'close-window' | 'invoke' | 'set-value' | 'read-value' | 'press-enter' | 'scroll' | 'select-tab' | 'close-tab' | 'window-state';
+export type UiAutomationOperation = 'foreground' | 'windows' | 'controls' | 'focus' | 'close-window' | 'invoke' | 'set-value' | 'read-value' | 'press-enter' | 'scroll' | 'scroll-into-view' | 'select-tab' | 'close-tab' | 'window-state';
 export type UiAutomationTarget = { automationId?: string; name?: string; namePrefix?: string; controlType?: 'button' | 'checkbox' | 'edit' | 'hyperlink' | 'listitem' | 'menuitem' | 'tabitem' | 'window' };
 export type UiAutomationVerification = { target: UiAutomationTarget; name?: string; value?: string; selected?: boolean };
 export type UiAutomationRequest = { id: string; operation: UiAutomationOperation; handle?: number; maxElements?: number; target?: UiAutomationTarget; text?: string; direction?: 'up' | 'down' | 'left' | 'right'; amount?: 'small' | 'large'; windowState?: 'minimize' | 'maximize' | 'normal'; verification?: UiAutomationVerification };
@@ -20,7 +20,8 @@ export class UiAutomationService {
     this.pending.add(request.id);
     try {
       let response = await this.runHelper(request, executable);
-      if (retryableReadFailure(request.operation, response) && !this.cancelled.has(request.id)) response = await this.runHelper(request, executable);
+      for (let attempt = 0; attempt < 2 && retryableReadFailure(request.operation, response) && !this.cancelled.has(request.id); attempt += 1)
+        response = await this.runHelper(request, executable);
       if (this.cancelled.has(request.id)) throw new Error('Native automation request cancelled.');
       return response;
     } finally { this.pending.delete(request.id); this.cancelled.delete(request.id); }
@@ -50,13 +51,13 @@ function validate(value: unknown): UiAutomationRequest {
   if (!isObject(value)) throw new Error('Invalid UI Automation request.');
   const x = value;
   if (typeof x.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(x.id)) throw new Error('Invalid request identifier.');
-  if (!['foreground', 'windows', 'controls', 'focus', 'close-window', 'invoke', 'set-value', 'read-value', 'press-enter', 'scroll', 'select-tab', 'close-tab', 'window-state'].includes(String(x.operation))) throw new Error('Unsupported UI Automation operation.');
+  if (!['foreground', 'windows', 'controls', 'focus', 'close-window', 'invoke', 'set-value', 'read-value', 'press-enter', 'scroll', 'scroll-into-view', 'select-tab', 'close-tab', 'window-state'].includes(String(x.operation))) throw new Error('Unsupported UI Automation operation.');
   if (x.handle !== undefined && (!isSafePositiveInteger(x.handle))) throw new Error('Invalid window handle.');
   if (x.maxElements !== undefined && (!isSafePositiveInteger(x.maxElements) || x.maxElements > 200)) throw new Error('Invalid maximum control count.');
   const operation = x.operation as UiAutomationOperation;
   if (operation === 'close-window' && !isSafePositiveInteger(x.handle)) throw new Error('Window close requires an explicit handle.');
   const target = x.target === undefined ? undefined : validateTarget(x.target);
-  if (['invoke', 'set-value', 'read-value', 'press-enter', 'select-tab', 'close-tab', 'window-state'].includes(operation) && !target) throw new Error('This operation requires a structured control target.');
+  if (['invoke', 'set-value', 'read-value', 'press-enter', 'scroll-into-view', 'select-tab', 'close-tab', 'window-state'].includes(operation) && !target) throw new Error('This operation requires a structured control target.');
   if (operation === 'press-enter' && !isSafePositiveInteger(x.handle)) throw new Error('Address entry requires an explicit browser handle.');
   if (x.text !== undefined && (typeof x.text !== 'string' || x.text.length > 2_000)) throw new Error('Invalid text entry.');
   if (operation === 'set-value' && typeof x.text !== 'string') throw new Error('Text entry is required.');
@@ -85,4 +86,4 @@ function isObject(value: unknown): value is Record<string, unknown> { return Boo
 function isSafePositiveInteger(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value > 0; }
 function shortText(value: unknown): string | undefined { return typeof value === 'string' && value.length > 0 && value.length <= 256 ? value : undefined; }
 function optionalShortText(value: unknown): string | undefined { if (value === undefined) return undefined; const text = shortText(value); if (!text) throw new Error('Invalid verification value.'); return text; }
-function helperPath(): string | undefined { const path = app.isPackaged ? join(process.resourcesPath, 'native', 'YlwUiAutomation.exe') : join(app.getAppPath(), 'native', 'YlwUiAutomation', 'publish', 'YlwUiAutomation.exe'); return existsSync(path) ? path : undefined; }
+function helperPath(): string | undefined { const path = app.isPackaged ? join(process.resourcesPath, 'native', 'YlwUiAutomation', 'YlwUiAutomation.exe') : join(app.getAppPath(), 'native', 'YlwUiAutomation', 'publish', 'YlwUiAutomation.exe'); return existsSync(path) ? path : undefined; }

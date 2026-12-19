@@ -11,6 +11,7 @@ const urlInput = (value: unknown): boolean => object(value) && text(value.url) &
 const browserOpenInput = (value: unknown): boolean => object(value) && urlInput(value) && (value.browser === undefined || value.browser === 'chrome' || value.browser === 'edge') && (value.profileId === undefined || value.profileId === 'Default' || value.profileId === 'Guest Profile' || /^Profile [1-9][0-9]{0,2}$/.test(String(value.profileId)));
 const browserInput = (value: unknown): boolean => object(value) && (value.browser === 'chrome' || value.browser === 'edge') && (value.handle === undefined || safeHandle(value.handle));
 const browserTabInput = (value: unknown): boolean => browserInput(value) && text((value as ToolInput).titlePrefix) && String((value as ToolInput).titlePrefix).length <= 100;
+const publicVideoText = (value: unknown): boolean => typeof value === 'string' && value.trim().length >= 2 && value.length <= 120 && !/[\\\r\n]/.test(value) && !/[a-zA-Z]:\//.test(value);
 const pairInput = (value: unknown): boolean => object(value) && text(value.source) && text(value.destination);
 const searchInput = (value: unknown): boolean => object(value) && text(value.root) && (value.query === undefined || text(value.query));
 const notificationInput = (value: unknown): boolean => object(value) && text(value.title) && text(value.body);
@@ -40,6 +41,9 @@ const definitions: LocalToolDefinition[] = [
   tool('browser.navigate', 'Navigate an identified browser window to a public URL', 'browser-automation', 'permission', (value) => browserInput(value) && urlInput(value) && ((value as ToolInput).expectedTitle === undefined || (text((value as ToolInput).expectedTitle) && String((value as ToolInput).expectedTitle).length <= 100))),
   tool('browser.select-tab', 'Select a uniquely identified browser tab', 'browser-automation', 'permission', browserTabInput),
   tool('browser.close-tab', 'Close a uniquely identified browser tab', 'browser-automation', 'confirmation', browserTabInput),
+  tool('browser.youtube-search', 'Search public YouTube results', 'browser-automation', 'permission', (value) => browserInput(value) && publicVideoText((value as ToolInput).query), 30_000),
+  tool('browser.youtube-play-video', 'Open a uniquely identified public YouTube video', 'browser-automation', 'permission', (value) => browserInput(value) && publicVideoText((value as ToolInput).titlePrefix), 30_000),
+  tool('browser.youtube-latest', 'Find and play the latest visible video from a unique public channel', 'browser-automation', 'permission', (value) => browserInput(value) && publicVideoText((value as ToolInput).channel), 60_000),
   tool('media.current', 'Read the current Windows media session', 'media-awareness', 'permission', object),
   tool('media.play', 'Play the current Windows media session', 'media-awareness', 'permission', object),
   tool('media.pause', 'Pause the current Windows media session', 'media-awareness', 'permission', object),
@@ -91,6 +95,6 @@ export const permissionFor = (tool: LocalToolDefinition): Permission => tool.per
 export const riskFor = (tool: LocalToolDefinition): ToolRisk => tool.risk;
 export const permitted = (tool: LocalToolDefinition, decision: PolicyDecision): boolean => decision.allowed && !decision.requiresConfirmation;
 
-function tool(id: string, title: string, permission: Permission, risk: ToolRisk, validateInput: (value: unknown) => boolean): LocalToolDefinition {
-  return { id, title, permission, risk, timeoutMs: 10_000, cancellable: true, validateInput, validateResult: (value) => object(value) && value.status === 'mocked' };
+function tool(id: string, title: string, permission: Permission, risk: ToolRisk, validateInput: (value: unknown) => boolean, timeoutMs = 15_000): LocalToolDefinition {
+  return { id, title, permission, risk, timeoutMs, cancellable: true, validateInput, validateResult: (value) => object(value) && value.status === 'mocked' };
 }

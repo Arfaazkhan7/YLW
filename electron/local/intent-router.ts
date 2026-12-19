@@ -32,6 +32,16 @@ export class LocalIntentRouter {
           : /\btoggle\b/i.test(text) ? 'media-toggle' : 'media-current';
       return make('system-operation', .95, { action }, false);
     }
+    if (/\byoutube\b/i.test(text)) {
+      if (/\bwhat(?:'s| is) playing\b/i.test(text)) return make('system-operation', .9, { action: 'media-current' }, false);
+      const latest = text.match(/\b(?:play|watch|find|open)\s+(?:the\s+)?latest\s+(?:video|song)\s+(?:from|by|of)\s+(.+?)(?:\s+on\s+youtube)?(?:\s+in\s+(?:chrome|edge))?\s*$/i);
+      if (latest) return make('browser-operation', .9, { ...entities, action: 'youtube-latest', channelName: latest[1].replace(/^channel\s+/i, '').trim() }, false);
+      const search = text.match(/\b(?:search|find)\s+(?:on\s+)?youtube\s+(?:for\s+)?(.+?)(?:\s+in\s+(?:chrome|edge))?\s*$/i)
+        ?? text.match(/\b(?:search|find)\s+(.+?)\s+on\s+youtube(?:\s+in\s+(?:chrome|edge))?\s*$/i);
+      if (search) return make('browser-operation', .9, { ...entities, action: 'youtube-search', searchQuery: search[1].trim() }, false);
+      const video = text.match(/\b(?:play|watch|open)\s+(.+?)\s+on\s+youtube(?:\s+in\s+(?:chrome|edge))?\s*$/i);
+      if (video) return make('browser-operation', .87, { ...entities, action: 'youtube-play-video', videoTitle: video[1].trim() }, false);
+    }
     if (/\bwhat\s+(?:are\s+)?(?:the\s+)?(?:open\s+|running\s+|visible\s+)?windows\b|\bwhat windows are open\b/i.test(text)) {
       return make('application-control', .9, { action: 'list-windows' }, false);
     }

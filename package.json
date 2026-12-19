@@ -30,7 +30,8 @@
     "test:phase6-files-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-files-smoke.cjs",
     "test:phase6-windows-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-windows-smoke.cjs",
     "test:phase6-browser-tabs": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-browser-tabs-smoke.cjs",
-    "test:phase6-browser-tabs-edge": "set \"YLW_BROWSER_SMOKE=edge\" && npm run test:phase6-browser-tabs"
+    "test:phase6-browser-tabs-edge": "set \"YLW_BROWSER_SMOKE=edge\" && npm run test:phase6-browser-tabs",
+    "test:phase6-youtube-latest": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-youtube-latest-smoke.cjs"
   },
   "dependencies": {
     "@pixiv/three-vrm": "^3.4.2",
@@ -73,8 +74,8 @@
         "to": "assets/animations"
       },
       {
-        "from": "native/YlwUiAutomation/publish/YlwUiAutomation.exe",
-        "to": "native/YlwUiAutomation.exe"
+        "from": "native/YlwUiAutomation/publish",
+        "to": "native/YlwUiAutomation"
       },
       {
         "from": "assets/scripts/media-session.ps1",
