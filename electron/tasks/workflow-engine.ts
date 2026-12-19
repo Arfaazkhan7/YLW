@@ -71,6 +71,11 @@ function planStep(intent: LocalIntent): TaskStep | undefined {
   else if (intent.kind === 'application-control' && action === 'switch' && e.application) { toolId = 'application.switch'; input = { application: e.application }; }
   else if (intent.kind === 'application-control' && e.application) { toolId = 'application.open'; input = { application: e.application }; }
   else if (intent.kind === 'browser-operation' && action === 'discover-profiles') { toolId = 'browser.discover-profiles'; }
+  else if (intent.kind === 'browser-operation' && action === 'navigate' && e.browser && e.website) { toolId = 'browser.navigate'; input = { browser: e.browser, url: /^https?:\/\//i.test(e.website) ? e.website : `https://${e.website}`, ...(/^(?:https?:\/\/)?(?:www\.)?youtube\.com(?:\/|$)/i.test(e.website) ? { expectedTitle: 'YouTube' } : {}) }; }
+  else if (intent.kind === 'browser-operation' && ['list-tabs', 'new-tab', 'select-tab', 'close-tab'].includes(action ?? '') && e.browser) {
+    toolId = `browser.${action}`;
+    input = { browser: e.browser, ...(e.tabTitlePrefix ? { titlePrefix: e.tabTitlePrefix } : {}) };
+  }
   else if (intent.kind === 'browser-operation' && e.website) { toolId = 'browser.open-public'; input = { url: /^https?:\/\//i.test(e.website) ? e.website : `https://${e.website}`, ...(e.browser ? { browser: e.browser } : {}), ...(e.profileId ? { profileId: e.profileId } : {}) }; }
   else if (intent.kind === 'file-search' && e.folder) { toolId = 'file.search'; input = { root: e.folder, query: e.fileName ?? '' }; }
   else if (intent.kind === 'file-operation' && action === 'read' && e.fileName) { toolId = 'file.read-selected'; input = { path: e.fileName }; }

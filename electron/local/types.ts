@@ -18,6 +18,7 @@ export type LocalEntities = {
   searchQuery?: string;
   browser?: 'chrome' | 'edge';
   profileId?: string;
+  tabTitlePrefix?: string;
   reminderTitle?: string;
   reminderDueAt?: string;
   reminderId?: string;

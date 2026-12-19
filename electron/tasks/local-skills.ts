@@ -28,6 +28,8 @@ export class LocalSkills {
     if (id === 'application.switch' || id === 'application.close') return this.windowAction(String(input.application), id === 'application.close', signal);
     if (id === 'browser.open-public') return this.url(String(input.url), input.browser, input.profileId, signal);
     if (id === 'browser.discover-profiles') return this.browserProfiles(signal);
+    if (id === 'browser.navigate') return this.navigateBrowser(input, signal);
+    if (id === 'browser.list-tabs' || id === 'browser.new-tab' || id === 'browser.select-tab' || id === 'browser.close-tab') return this.browserTabAction(id, input, signal);
     if (id === 'reminder.list') { const reminders = this.reminders?.list() ?? []; return { verified: Boolean(this.reminders), message: reminders.length ? `Active reminders: ${reminders.map((item) => `${item.title} (${item.id}, ${new Date(item.dueAt).toLocaleString()})`).join('; ')}` : 'No active reminders.', data: { reminders } }; }
     if (id === 'reminder.create') { if (!this.reminders) return { verified: false, message: 'Local reminder storage is unavailable.' }; const reminder = this.reminders.create(input.title, input.dueAt); return { verified: true, message: `Reminder set for ${new Date(reminder.dueAt).toLocaleString()}: ${reminder.title}.`, data: { reminder } }; }
     if (id === 'reminder.edit') { if (!this.reminders) return { verified: false, message: 'Local reminder storage is unavailable.' }; const reminder = this.reminders.edit(input.id, input.title, input.dueAt); return { verified: true, message: `Reminder updated for ${new Date(reminder.dueAt).toLocaleString()}: ${reminder.title}.`, data: { reminder } }; }
@@ -103,6 +105,75 @@ export class LocalSkills {
     const profiles = await discoverBrowserProfiles();
     return { verified: true, message: profiles.length ? `Local browser profiles: ${profiles.map((profile) => `${profile.browser} ${profile.profileId}`).join(', ')}.` : 'No supported local Chrome or Edge profiles were found.', data: { profiles } };
   }
+  private async browserTabAction(id: string, input: Record<string, unknown>, signal: AbortSignal): Promise<SkillResult> {
+    if (!this.automation) return { verified: false, message: 'Native browser accessibility is unavailable.' };
+    const browser = input.browser;
+    if (browser !== 'chrome' && browser !== 'edge') return { verified: false, message: 'Choose Chrome or Edge.' };
+    const selected = await this.browserWindow(browser, input.handle, signal);
+    if (!selected.handle) return { verified: false, message: selected.error ?? 'Browser window unavailable.' };
+    const handle = selected.handle;
+    if (id === 'browser.list-tabs') return this.listBrowserTabs(handle, signal);
+    if (id === 'browser.new-tab') {
+      const before = await this.listBrowserTabs(handle, signal);
+      if (!before.verified) return before;
+      const result = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'invoke', handle, target: { namePrefix: 'New Tab', controlType: 'button' } }, signal);
+      if (!result.Ok) return { verified: false, message: result.Message };
+      const after = await this.listBrowserTabs(handle, signal);
+      const priorCount = Array.isArray(before.data?.tabs) ? before.data.tabs.length : 0;
+      const currentCount = Array.isArray(after.data?.tabs) ? after.data.tabs.length : 0;
+      return { verified: after.verified && currentCount > priorCount, message: after.verified && currentCount > priorCount ? 'New browser tab opened and verified.' : 'New tab was invoked, but an additional tab was not observed.' };
+    }
+    const titlePrefix = typeof input.titlePrefix === 'string' ? input.titlePrefix.trim() : '';
+    if (!titlePrefix || titlePrefix.length > 100) return { verified: false, message: 'Provide a tab title prefix of 1 to 100 characters.' };
+    const operation = id === 'browser.select-tab' ? 'select-tab' : 'close-tab';
+    const result = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation, handle, target: { namePrefix: titlePrefix, controlType: 'tabitem' } }, signal);
+    return { verified: result.Ok, message: result.Message };
+  }
+  private async navigateBrowser(input: Record<string, unknown>, signal: AbortSignal): Promise<SkillResult> {
+    if (!this.automation) return { verified: false, message: 'Native browser accessibility is unavailable.' };
+    if (input.browser !== 'chrome' && input.browser !== 'edge') return { verified: false, message: 'Choose Chrome or Edge.' };
+    let destination: URL;
+    try { destination = new URL(String(input.url)); } catch { return { verified: false, message: 'Invalid website URL.' }; }
+    if (!['http:', 'https:'].includes(destination.protocol)) return { verified: false, message: 'Only public HTTP(S) URLs are supported.' };
+    const selected = await this.browserWindow(input.browser, input.handle, signal);
+    if (!selected.handle) return { verified: false, message: selected.error ?? 'Browser window unavailable.' };
+    const handle = selected.handle;
+    const target = { namePrefix: 'Address and search bar', controlType: 'edit' as const };
+    const entered = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'set-value', handle, target, text: destination.toString() }, signal);
+    if (!entered.Ok) return { verified: false, message: entered.Message };
+    const submitted = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'press-enter', handle, target }, signal);
+    if (!submitted.Ok) return { verified: false, message: submitted.Message };
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      if (signal.aborted) throw new Error('Task cancelled.');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const windows = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'windows', maxElements: 200 }, signal);
+      const current = Array.isArray(windows.Data) ? windows.Data.filter(isWindowRecord).find((window) => window.handle === handle) : undefined;
+      if (!current || current.title === selected.title) continue;
+      const address = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'read-value', handle, target }, signal);
+      if (address.Ok && isRecord(address.Data) && typeof address.Data.value === 'string' && sameVisibleAddress(address.Data.value, destination)) {
+        const expectedTitle = typeof input.expectedTitle === 'string' ? input.expectedTitle.trim() : '';
+        if (expectedTitle && current.title.toLowerCase().includes(expectedTitle.toLowerCase()))
+          return { verified: true, message: `Browser navigation to ${destination.hostname} verified by the address bar and expected page title.` };
+        return { verified: false, partial: true, message: `The browser address changed to ${destination.hostname}, but the expected page title was not verified.` };
+      }
+    }
+    return { verified: false, partial: true, message: 'Navigation was requested, but the browser address and changed page title could not both be verified.' };
+  }
+  private async browserWindow(browser: BrowserId, requestedHandle: unknown, signal: AbortSignal): Promise<{ handle?: number; title?: string; error?: string }> {
+    const result = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'windows', maxElements: 200 }, signal);
+    if (!result.Ok || !Array.isArray(result.Data)) return { error: result.Message };
+    const expected = browser === 'chrome' ? 'chrome' : 'msedge';
+    const matches = result.Data.filter(isWindowRecord).filter((window) => window.process.toLowerCase() === expected && (requestedHandle === undefined || window.handle === requestedHandle));
+    if (!matches.length) return { error: `No visible ${browser} window was found.` };
+    if (matches.length !== 1) return { error: `${browser} has ${matches.length} visible windows. Select one before continuing.` };
+    return { handle: matches[0].handle, title: matches[0].title };
+  }
+  private async listBrowserTabs(handle: number, signal: AbortSignal): Promise<SkillResult & { data?: { tabs: string[] } }> {
+    const result = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'controls', handle, maxElements: 200 }, signal);
+    if (!result.Ok || !Array.isArray(result.Data)) return { verified: false, message: result.Message };
+    const tabs = result.Data.filter((value): value is Record<string, unknown> => isRecord(value) && value.ControlType === 'ControlType.TabItem' && typeof value.Name === 'string').map((value) => String(value.Name));
+    return { verified: true, message: tabs.length ? `Browser tabs: ${tabs.join('; ')}.` : 'No accessible browser tabs were found.', data: { tabs } };
+  }
   private async url(value: string, requestedBrowser: unknown, requestedProfile: unknown, signal: AbortSignal): Promise<SkillResult> {
     const url = new URL(value); if (!['http:', 'https:'].includes(url.protocol)) return { verified: false, message: 'Only HTTP(S) websites are supported.' };
     if (signal.aborted) throw new Error('Cancelled.');
@@ -129,5 +200,11 @@ function isWindowRecord(value: unknown): value is { handle: number; process: str
   if (!isRecord(value) || !isRecord(value.bounds)) return false;
   const bounds = value.bounds;
   return typeof value.handle === 'number' && Number.isSafeInteger(value.handle) && value.handle > 0 && typeof value.process === 'string' && typeof value.title === 'string' && ['X', 'Y', 'Width', 'Height'].every((key) => typeof bounds[key] === 'number' && Number.isFinite(bounds[key]));
+}
+function sameVisibleAddress(value: string, destination: URL): boolean {
+  try {
+    const visible = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+    return visible.hostname.toLowerCase() === destination.hostname.toLowerCase() && visible.pathname.replace(/\/$/, '') === destination.pathname.replace(/\/$/, '') && visible.search === destination.search;
+  } catch { return false; }
 }
 async function scan(root: string, needle: string, signal: AbortSignal, results: string[], depth: number): Promise<void> { if (depth > 5 || results.length >= 100 || signal.aborted) return; for (const entry of await readdir(root, { withFileTypes: true })) { if (signal.aborted) throw new Error('Cancelled.'); const next = join(root, entry.name); if (entry.isSymbolicLink()) continue; if (entry.isDirectory()) await scan(next, needle, signal, results, depth + 1); else if (!needle || entry.name.toLowerCase().includes(needle)) results.push(next); if (results.length >= 100) break; } }

@@ -9,6 +9,8 @@ const pathInput = (value: unknown): boolean => object(value) && text(value.path)
 const appInput = (value: unknown): boolean => object(value) && text(value.application);
 const urlInput = (value: unknown): boolean => object(value) && text(value.url) && /^https?:\/\//i.test(value.url as string);
 const browserOpenInput = (value: unknown): boolean => object(value) && urlInput(value) && (value.browser === undefined || value.browser === 'chrome' || value.browser === 'edge') && (value.profileId === undefined || value.profileId === 'Default' || value.profileId === 'Guest Profile' || /^Profile [1-9][0-9]{0,2}$/.test(String(value.profileId)));
+const browserInput = (value: unknown): boolean => object(value) && (value.browser === 'chrome' || value.browser === 'edge') && (value.handle === undefined || safeHandle(value.handle));
+const browserTabInput = (value: unknown): boolean => browserInput(value) && text((value as ToolInput).titlePrefix) && String((value as ToolInput).titlePrefix).length <= 100;
 const pairInput = (value: unknown): boolean => object(value) && text(value.source) && text(value.destination);
 const searchInput = (value: unknown): boolean => object(value) && text(value.root) && (value.query === undefined || text(value.query));
 const notificationInput = (value: unknown): boolean => object(value) && text(value.title) && text(value.body);
@@ -33,6 +35,11 @@ const definitions: LocalToolDefinition[] = [
   tool('application.close', 'Close an application', 'application-control', 'confirmation', appInput),
   tool('browser.open-public', 'Open public website', 'browser-automation', 'low', browserOpenInput),
   tool('browser.discover-profiles', 'List local Chrome and Edge profile identifiers', 'browser-automation', 'permission', (value) => object(value)),
+  tool('browser.list-tabs', 'List accessible browser tabs', 'browser-automation', 'permission', browserInput),
+  tool('browser.new-tab', 'Open a blank browser tab', 'browser-automation', 'permission', browserInput),
+  tool('browser.navigate', 'Navigate an identified browser window to a public URL', 'browser-automation', 'permission', (value) => browserInput(value) && urlInput(value) && ((value as ToolInput).expectedTitle === undefined || (text((value as ToolInput).expectedTitle) && String((value as ToolInput).expectedTitle).length <= 100))),
+  tool('browser.select-tab', 'Select a uniquely identified browser tab', 'browser-automation', 'permission', browserTabInput),
+  tool('browser.close-tab', 'Close a uniquely identified browser tab', 'browser-automation', 'confirmation', browserTabInput),
   tool('file.search', 'Search approved directory', 'file-access', 'permission', searchInput),
   tool('file.read-selected', 'Read explicitly selected file', 'file-access', 'permission', pathInput),
   tool('file.create-folder', 'Create folder', 'file-access', 'permission', pathInput),

@@ -23,8 +23,11 @@
     "test:phase6-reminders": "npm run build:main && node scripts/phase6-reminder-test.js",
     "test:phase6-memory": "npm run build:main && node scripts/phase6-memory-test.js",
     "test:phase6-memory-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-memory-smoke.cjs",
+    "test:phase6-settings-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-settings-electron-smoke.cjs",
     "test:phase6-files-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-files-smoke.cjs",
-    "test:phase6-windows-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-windows-smoke.cjs"
+    "test:phase6-windows-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-windows-smoke.cjs",
+    "test:phase6-browser-tabs": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-browser-tabs-smoke.cjs",
+    "test:phase6-browser-tabs-edge": "set \"YLW_BROWSER_SMOKE=edge\" && npm run test:phase6-browser-tabs"
   },
   "dependencies": {
     "@pixiv/three-vrm": "^3.4.2",

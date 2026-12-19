@@ -3,18 +3,31 @@ import { existsSync } from 'node:fs';
 import { execFile, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 
-export type UiAutomationOperation = 'foreground' | 'windows' | 'controls' | 'focus' | 'close-window' | 'invoke' | 'set-value' | 'scroll' | 'select-tab' | 'window-state';
-export type UiAutomationTarget = { automationId?: string; name?: string; controlType?: 'button' | 'checkbox' | 'edit' | 'hyperlink' | 'listitem' | 'menuitem' | 'tabitem' | 'window' };
+export type UiAutomationOperation = 'foreground' | 'windows' | 'controls' | 'focus' | 'close-window' | 'invoke' | 'set-value' | 'read-value' | 'press-enter' | 'scroll' | 'select-tab' | 'close-tab' | 'window-state';
+export type UiAutomationTarget = { automationId?: string; name?: string; namePrefix?: string; controlType?: 'button' | 'checkbox' | 'edit' | 'hyperlink' | 'listitem' | 'menuitem' | 'tabitem' | 'window' };
 export type UiAutomationVerification = { target: UiAutomationTarget; name?: string; value?: string; selected?: boolean };
 export type UiAutomationRequest = { id: string; operation: UiAutomationOperation; handle?: number; maxElements?: number; target?: UiAutomationTarget; text?: string; direction?: 'up' | 'down' | 'left' | 'right'; amount?: 'small' | 'large'; windowState?: 'minimize' | 'maximize' | 'normal'; verification?: UiAutomationVerification };
 export type UiAutomationResponse = { Ok: boolean; Message: string; Data?: unknown };
 export class UiAutomationService {
   private active = new Map<string, ChildProcess>();
+  private pending = new Set<string>();
+  private cancelled = new Set<string>();
+  constructor(private readonly executableOverride?: string) {}
   async request(input: unknown): Promise<UiAutomationResponse> {
-    const request = validate(input); const executable = helperPath();
+    const request = validate(input); const executable = this.executableOverride ?? helperPath();
     if (!executable) throw new Error('Native UI Automation helper is unavailable.');
+    if (this.pending.has(request.id)) throw new Error('A native automation request with this identifier is already active.');
+    this.pending.add(request.id);
+    try {
+      let response = await this.runHelper(request, executable);
+      if (retryableReadFailure(request.operation, response) && !this.cancelled.has(request.id)) response = await this.runHelper(request, executable);
+      if (this.cancelled.has(request.id)) throw new Error('Native automation request cancelled.');
+      return response;
+    } finally { this.pending.delete(request.id); this.cancelled.delete(request.id); }
+  }
+  private runHelper(request: UiAutomationRequest, executable: string): Promise<UiAutomationResponse> {
     return new Promise((resolve, reject) => {
-      if (this.active.has(request.id)) return reject(new Error('A native automation request with this identifier is already active.'));
+      if (this.cancelled.has(request.id)) return reject(new Error('Native automation request cancelled.'));
       const child = execFile(executable, { windowsHide: true, timeout: 10_000, maxBuffer: 1_048_576 }, (error, stdout) => {
         this.active.delete(request.id); if (error) return reject(new Error(`Native helper failed: ${error.message}`));
         try { const response = JSON.parse(stdout) as UiAutomationResponse; if (typeof response.Ok !== 'boolean' || typeof response.Message !== 'string') throw new Error('Invalid helper response.'); resolve(response); } catch (cause) { reject(cause); }
@@ -22,22 +35,29 @@ export class UiAutomationService {
       this.active.set(request.id, child); child.stdin?.end(JSON.stringify(request));
     });
   }
-  cancel(id: unknown): boolean { if (typeof id !== 'string') return false; const child = this.active.get(id); if (!child) return false; child.kill(); this.active.delete(id); return true; }
-  cancelAll(): void { this.active.forEach((child) => child.kill()); this.active.clear(); }
-  status(): { available: boolean; activeRequests: number } { return { available: Boolean(helperPath()), activeRequests: this.active.size }; }
+  cancel(id: unknown): boolean { if (typeof id !== 'string' || !this.pending.has(id)) return false; this.cancelled.add(id); this.active.get(id)?.kill(); return true; }
+  cancelAll(): void { this.pending.forEach((id) => this.cancel(id)); }
+  status(): { available: boolean; activeRequests: number } { return { available: Boolean(this.executableOverride ? existsSync(this.executableOverride) : helperPath()), activeRequests: this.pending.size }; }
   dispose(): void { this.cancelAll(); }
+}
+function retryableReadFailure(operation: UiAutomationOperation, response: UiAutomationResponse): boolean {
+  if (response.Ok || !['foreground', 'windows', 'controls', 'read-value'].includes(operation)) return false;
+  const data = isObject(response.Data) ? response.Data : {};
+  const exceptions = Array.isArray(data.exceptions) ? data.exceptions : [];
+  return exceptions.some((entry) => isObject(entry) && typeof entry.type === 'string' && /(?:DllNotFoundException|TypeInitializationException)$/.test(entry.type));
 }
 function validate(value: unknown): UiAutomationRequest {
   if (!isObject(value)) throw new Error('Invalid UI Automation request.');
   const x = value;
   if (typeof x.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(x.id)) throw new Error('Invalid request identifier.');
-  if (!['foreground', 'windows', 'controls', 'focus', 'close-window', 'invoke', 'set-value', 'scroll', 'select-tab', 'window-state'].includes(String(x.operation))) throw new Error('Unsupported UI Automation operation.');
+  if (!['foreground', 'windows', 'controls', 'focus', 'close-window', 'invoke', 'set-value', 'read-value', 'press-enter', 'scroll', 'select-tab', 'close-tab', 'window-state'].includes(String(x.operation))) throw new Error('Unsupported UI Automation operation.');
   if (x.handle !== undefined && (!isSafePositiveInteger(x.handle))) throw new Error('Invalid window handle.');
   if (x.maxElements !== undefined && (!isSafePositiveInteger(x.maxElements) || x.maxElements > 200)) throw new Error('Invalid maximum control count.');
   const operation = x.operation as UiAutomationOperation;
   if (operation === 'close-window' && !isSafePositiveInteger(x.handle)) throw new Error('Window close requires an explicit handle.');
   const target = x.target === undefined ? undefined : validateTarget(x.target);
-  if (['invoke', 'set-value', 'select-tab', 'window-state'].includes(operation) && !target) throw new Error('This operation requires a structured control target.');
+  if (['invoke', 'set-value', 'read-value', 'press-enter', 'select-tab', 'close-tab', 'window-state'].includes(operation) && !target) throw new Error('This operation requires a structured control target.');
+  if (operation === 'press-enter' && !isSafePositiveInteger(x.handle)) throw new Error('Address entry requires an explicit browser handle.');
   if (x.text !== undefined && (typeof x.text !== 'string' || x.text.length > 2_000)) throw new Error('Invalid text entry.');
   if (operation === 'set-value' && typeof x.text !== 'string') throw new Error('Text entry is required.');
   if (x.direction !== undefined && !['up', 'down', 'left', 'right'].includes(String(x.direction))) throw new Error('Invalid scroll direction.');
@@ -49,10 +69,10 @@ function validate(value: unknown): UiAutomationRequest {
 }
 function validateTarget(value: unknown): UiAutomationTarget {
   if (!isObject(value)) throw new Error('Invalid control selector.');
-  const automationId = shortText(value.automationId); const name = shortText(value.name); const controlType = value.controlType;
-  if (!automationId && !name && controlType === undefined) throw new Error('A control selector must not be empty.');
+  const automationId = shortText(value.automationId); const name = shortText(value.name); const namePrefix = shortText(value.namePrefix); const controlType = value.controlType;
+  if (!automationId && !name && !namePrefix && controlType === undefined) throw new Error('A control selector must not be empty.');
   if (controlType !== undefined && !['button', 'checkbox', 'edit', 'hyperlink', 'listitem', 'menuitem', 'tabitem', 'window'].includes(String(controlType))) throw new Error('Unsupported control type.');
-  return { ...(automationId ? { automationId } : {}), ...(name ? { name } : {}), ...(controlType ? { controlType: controlType as UiAutomationTarget['controlType'] } : {}) };
+  return { ...(automationId ? { automationId } : {}), ...(name ? { name } : {}), ...(namePrefix ? { namePrefix } : {}), ...(controlType ? { controlType: controlType as UiAutomationTarget['controlType'] } : {}) };
 }
 function validateVerification(value: unknown): UiAutomationVerification {
   if (!isObject(value)) throw new Error('Invalid verification request.');

@@ -140,7 +140,9 @@ class SettingsStore {
             mouseFollowDistance: clamp(Number(value.mouseFollowDistance) || defaults.mouseFollowDistance, 90, 260),
             aiProvider: 'vireonix',
             aiModel: 'auto',
-            geminiBackupEnabled: persistedSchemaVersion === 7 && Boolean(value.geminiBackupEnabled),
+            // Backup consent was introduced in schema 7 and must survive all later
+            // settings migrations and ordinary application restarts.
+            geminiBackupEnabled: typeof persistedSchemaVersion === 'number' && persistedSchemaVersion >= 7 && persistedSchemaVersion <= 10 && Boolean(value.geminiBackupEnabled),
             geminiModel: sanitiseModelName(legacyGeminiModel, defaults.geminiModel),
             personality: value.personality === 'playful' || value.personality === 'focused' ? value.personality : 'friendly',
             conversationHistoryEnabled: value.conversationHistoryEnabled !== false,

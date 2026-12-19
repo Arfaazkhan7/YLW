@@ -2,13 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text;
 using System.Threading;
 using System.Windows.Automation;
 
-record Target(string? AutomationId, string? Name, string? ControlType);
+record Target(string? AutomationId, string? Name, string? ControlType, string? NamePrefix);
 record Verification(Target? Target, string? Name, string? Value, bool? Selected);
 record Request(string? Id, string? Operation, long? Handle, int? MaxElements, Target? Target, string? Text, string? Direction, string? Amount, string? WindowState, Verification? Verification);
 record Rect(double X, double Y, double Width, double Height);
@@ -27,8 +28,13 @@ static class Native {
   [DllImport("user32.dll")] internal static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll", SetLastError = true)] internal static extern bool PostMessage(IntPtr handle, uint message, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll", SetLastError = true)] internal static extern uint SendInput(uint count, Input[] inputs, int size);
+  [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
   [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
   [StructLayout(LayoutKind.Sequential)] internal struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [StructLayout(LayoutKind.Sequential)] internal struct Input { public uint Type; public InputUnion Union; }
+  [StructLayout(LayoutKind.Explicit, Size = 32)] internal struct InputUnion { [FieldOffset(0)] public KeyboardInput Keyboard; }
+  [StructLayout(LayoutKind.Sequential)] internal struct KeyboardInput { public ushort VirtualKey; public ushort Scan; public uint Flags; public uint Time; public UIntPtr ExtraInfo; }
 }
 
 public static class Program {
@@ -50,6 +56,7 @@ try {
       if (request is null) { Write(new Response(false, "Invalid native automation request.")); return; }
       if (!ValidRequest(request, out var reason)) { Write(new Response(false, reason ?? "Invalid native automation request.")); return; }
   var op = request.Operation!.ToLowerInvariant();
+  if (op == "diagnostics") { Write(Diagnostics()); return; }
   if (op == "windows") { Write(new Response(true, "Visible top-level windows enumerated.", Windows(Math.Clamp(request.MaxElements ?? 80, 1, 200)))); return; }
   var handle = request.Handle is > 0 ? new IntPtr(request.Handle.Value) : Native.GetForegroundWindow();
   if (handle == IntPtr.Zero || !Native.IsWindow(handle)) { Write(new Response(false, "The target window is no longer available.")); return; }
@@ -65,11 +72,23 @@ try {
   if (!CanAct(target, out var actionError)) { Write(new Response(false, actionError!)); return; }
   if (op == "invoke") { Write(Invoke(root, target, request.Verification)); return; }
   if (op == "set-value") { Write(SetValue(target, request.Text)); return; }
+  if (op == "read-value") { Write(ReadValue(target)); return; }
+  if (op == "press-enter") { Write(PressAddressEnter(handle, target)); return; }
   if (op == "scroll") { Write(Scroll(target, request)); return; }
   if (op == "select-tab") { Write(SelectTab(target)); return; }
+  if (op == "close-tab") { Write(CloseTab(root, target)); return; }
   if (op == "window-state") { Write(SetWindowState(target, request.WindowState)); return; }
   Write(new Response(false, "Unsupported native operation."));
-} catch (Exception error) { Write(new Response(false, $"Native helper failed: {error.GetBaseException().Message}")); }
+} catch (Exception error) {
+  var chain = new List<object>();
+  for (Exception? current = error; current is not null && chain.Count < 6; current = current.InnerException)
+    chain.Add(new { type = current.GetType().FullName, message = current.Message, hresult = $"0x{current.HResult:X8}" });
+  var frames = new StackTrace(error, false).GetFrames()?.Take(12).Select(frame => {
+    var method = frame.GetMethod();
+    return method is null ? "unknown" : $"{method.DeclaringType?.FullName}.{method.Name}";
+  }).ToArray() ?? Array.Empty<string>();
+  Write(new Response(false, $"Native helper failed: {error.GetBaseException().Message}", new { exceptions = chain, frames }));
+}
 
 static object Window(IntPtr handle) {
   Native.GetWindowRect(handle, out var rect); var processId = 0u; _ = Native.GetWindowThreadProcessId(handle, out processId);
@@ -95,6 +114,20 @@ static IEnumerable<object> Windows(int maximum) {
   }, IntPtr.Zero);
   return results;
 }
+static Response Diagnostics() {
+  var corePath = Path.Combine(Environment.SystemDirectory, "UIAutomationCore.dll");
+  var corePresent = File.Exists(corePath);
+  var coreLoaded = NativeLibrary.TryLoad(corePath, out var module);
+  if (coreLoaded) NativeLibrary.Free(module);
+  return new Response(true, "Local UI Automation dependency diagnostics.", new {
+    processArchitecture = RuntimeInformation.ProcessArchitecture.ToString(),
+    osArchitecture = RuntimeInformation.OSArchitecture.ToString(),
+    is64BitProcess = Environment.Is64BitProcess,
+    automationAssembly = typeof(AutomationElement).Assembly.GetName().FullName,
+    automationCorePresent = corePresent,
+    automationCoreLoadable = coreLoaded,
+  });
+}
 static IEnumerable<Element> Controls(IntPtr handle, int maximum) {
   var root = AutomationElement.FromHandle(handle); var condition = new PropertyCondition(AutomationElement.IsControlElementProperty, true);
   var all = root.FindAll(TreeScope.Descendants, condition); var values = new List<Element>();
@@ -105,11 +138,12 @@ static bool ValidRequest(Request request, out string? reason) {
   reason = null;
   var operation = request.Operation?.ToLowerInvariant();
   if (request.Id is null || request.Id.Length is < 1 or > 80 || !request.Id.All(ch => char.IsLetterOrDigit(ch) || ch is '_' or '-')) { reason = "Invalid request identifier."; return false; }
-  if (operation is not ("foreground" or "windows" or "controls" or "focus" or "close-window" or "invoke" or "set-value" or "scroll" or "select-tab" or "window-state")) { reason = "Unsupported native operation."; return false; }
+  if (operation is not ("diagnostics" or "foreground" or "windows" or "controls" or "focus" or "close-window" or "invoke" or "set-value" or "read-value" or "press-enter" or "scroll" or "select-tab" or "close-tab" or "window-state")) { reason = "Unsupported native operation."; return false; }
   if (operation == "close-window" && request.Handle is not > 0) { reason = "Closing requires an explicit window handle."; return false; }
+  if (operation == "press-enter" && request.Handle is not > 0) { reason = "Address entry requires an explicit window handle."; return false; }
   if (request.Handle is <= 0) { reason = "Invalid window handle."; return false; }
   if (request.MaxElements is < 1 or > 200) { reason = "Invalid maximum control count."; return false; }
-  if (operation is "invoke" or "set-value" or "select-tab" or "window-state" && !ValidTarget(request.Target)) { reason = "A valid control selector is required."; return false; }
+  if (operation is "invoke" or "set-value" or "read-value" or "press-enter" or "select-tab" or "close-tab" or "window-state" && !ValidTarget(request.Target)) { reason = "A valid control selector is required."; return false; }
   if (request.Target is not null && !ValidTarget(request.Target)) { reason = "Invalid control selector."; return false; }
   if (operation == "set-value" && (request.Text is null || request.Text.Length > MaxTextLength)) { reason = "Text entry must be between 1 and 2000 characters."; return false; }
   if (operation == "scroll" && request.Direction is not null && request.Direction is not ("up" or "down" or "left" or "right")) { reason = "Invalid scroll direction."; return false; }
@@ -119,7 +153,7 @@ static bool ValidRequest(Request request, out string? reason) {
 }
 static bool ValidTarget(Target? target) {
   if (target is null) return false;
-  var values = new[] { target.AutomationId, target.Name, target.ControlType };
+  var values = new[] { target.AutomationId, target.Name, target.ControlType, target.NamePrefix };
   if (!values.Any(value => !string.IsNullOrWhiteSpace(value))) return false;
   if (values.Any(value => value is { Length: > 256 })) return false;
   return target.ControlType is null || ControlTypes.ContainsKey(target.ControlType);
@@ -152,6 +186,7 @@ static AutomationElement? FindTarget(AutomationElement root, Target selector, ou
       var current = element.Current;
       return (selector.AutomationId is null || current.AutomationId == selector.AutomationId)
         && (selector.Name is null || current.Name == selector.Name)
+        && (selector.NamePrefix is null || current.Name.StartsWith(selector.NamePrefix, StringComparison.OrdinalIgnoreCase))
         && (selector.ControlType is null || current.ControlType == ControlTypes[selector.ControlType]);
     } catch (ElementNotAvailableException) { return false; }
   }).Take(2).ToArray();
@@ -180,6 +215,28 @@ static Response SetValue(AutomationElement target, string? text) {
   value.SetValue(text);
   var verified = value.Current.Value == text;
   return new Response(verified, verified ? "Text entry verified." : "The application did not retain the requested text.", new { target = Describe(target), verified = "value" });
+}
+static Response ReadValue(AutomationElement target) {
+  if (LooksSensitive(target)) return new Response(false, "Reading password or credential controls is blocked.");
+  if (!target.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern) || pattern is not ValuePattern value) return new Response(false, "The requested control has no readable value pattern.");
+  var current = value.Current.Value ?? "";
+  if (current.Length > MaxTextLength) return new Response(false, "The control value exceeds the allowed length.");
+  return new Response(true, "Accessible control value read locally.", new { value = current });
+}
+static Response PressAddressEnter(IntPtr handle, AutomationElement target) {
+  if (target.Current.ControlType != ControlType.Edit || !target.Current.Name.Contains("Address", StringComparison.OrdinalIgnoreCase))
+    return new Response(false, "Only an identified browser address edit may receive Enter.");
+  if ((Native.GetAsyncKeyState(0x10) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x11) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x12) & 0x8000) != 0)
+    return new Response(false, "Release Shift, Ctrl and Alt before browser navigation.");
+  if (!Native.SetForegroundWindow(handle) || Native.GetForegroundWindow() != handle) return new Response(false, "The browser window could not be focused.");
+  target.SetFocus();
+  if (Native.GetForegroundWindow() != handle) return new Response(false, "The browser lost foreground focus before Enter.");
+  var inputs = new[] {
+    new Native.Input { Type = 1, Union = new Native.InputUnion { Keyboard = new Native.KeyboardInput { VirtualKey = 0x0D } } },
+    new Native.Input { Type = 1, Union = new Native.InputUnion { Keyboard = new Native.KeyboardInput { VirtualKey = 0x0D, Flags = 0x0002 } } },
+  };
+  var sent = Native.SendInput(2, inputs, Marshal.SizeOf<Native.Input>());
+  return new Response(sent == 2, sent == 2 ? "Enter was sent to the focused browser address bar; navigation still requires verification." : "Windows rejected the browser Enter key sequence.");
 }
 static bool LooksSensitive(AutomationElement target) {
   try {
@@ -211,6 +268,23 @@ static Response SelectTab(AutomationElement target) {
   item.Select();
   var selected = item.Current.IsSelected;
   return new Response(selected, selected ? "Tab selection verified." : "The requested tab was not selected.", new { target = Describe(target), selected });
+}
+static Response CloseTab(AutomationElement root, AutomationElement target) {
+  if (target.Current.ControlType != ControlType.TabItem) return new Response(false, "Only a uniquely selected tab may be closed.");
+  var before = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem)).Count;
+  var children = target.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+  var close = children.Cast<AutomationElement>().Where(item => item.Current.Name.StartsWith("Close", StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+  if (close.Length != 1) return new Response(false, "The selected tab has no unique accessible Close button.");
+  if (!CanAct(close[0], out var error)) return new Response(false, error ?? "The selected tab cannot be acted on.");
+  if (!close[0].TryGetCurrentPattern(InvokePattern.Pattern, out var pattern) || pattern is not InvokePattern invoke) return new Response(false, "The selected tab cannot be closed through its accessibility pattern.");
+  invoke.Invoke();
+  var after = before;
+  for (var i = 0; i < 15; i++) {
+    Thread.Sleep(100);
+    after = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem)).Count;
+    if (after < before) break;
+  }
+  return new Response(after < before, after < before ? "Tab close verified." : "The tab count did not decrease; closure was not verified.", new { before, after });
 }
 static Response SetWindowState(AutomationElement target, string? requested) {
   if (!target.TryGetCurrentPattern(WindowPattern.Pattern, out var pattern) || pattern is not WindowPattern window) return new Response(false, "The requested window does not support state changes.");

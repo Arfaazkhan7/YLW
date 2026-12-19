@@ -398,9 +398,11 @@ function registerIpc() {
                     message: `Allow YLW to perform ${step.toolId}?`,
                     detail: step.toolId === 'file.delete' && typeof step.input.path === 'string'
                         ? `Move this approved item to the recycle bin?\n${step.input.path}`
-                        : step.toolId === 'application.close' && typeof step.input.application === 'string'
-                            ? `Close the ${step.input.application} window? Unsaved work may require attention.`
-                            : `This action affects your computer. Requested tool: ${step.toolId}.`,
+                        : step.toolId === 'browser.close-tab' && typeof step.input.titlePrefix === 'string'
+                            ? `Close the ${step.input.browser} tab beginning with "${step.input.titlePrefix}"? Unsaved page data may be lost.`
+                            : step.toolId === 'application.close' && typeof step.input.application === 'string'
+                                ? `Close the ${step.input.application} window? Unsaved work may require attention.`
+                                : `This action affects your computer. Requested tool: ${step.toolId}.`,
                     buttons: ['Cancel', 'Allow once'],
                     defaultId: 0,
                     cancelId: 0,

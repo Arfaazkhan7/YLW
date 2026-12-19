@@ -35,7 +35,7 @@ The application remains under development. No installer or Setup.exe was generat
 | --- | --- | --- |
 | Observer and VRMA startup | Implemented and live tested | Development renderer reports Observer ready and 25 valid animations. Full movement and animation visual review remains open. |
 | Native UI Automation | Partially implemented | Controlled WPF actions and top-level window discovery, focus and verified close pass real Windows tests. General browser and multi-app workflows remain open. |
-| Browser profiles and public URLs | Partially implemented | Profile identifiers were discovered locally. Website load, tab switching and YouTube playback have not been verified. |
+| Browser profiles and public URLs | Partially implemented | Profile identifiers were discovered locally. Isolated Chrome and Edge sessions passed verified local-page navigation and tab operations. Existing user-profile selection, public-site page verification and YouTube playback remain open. |
 | Local files | Partially live tested | A real Electron smoke test created an approved temporary folder and file, copied, moved, renamed and recycled temporary items successfully. The full chat confirmation path, file opening and arbitrary user-approved folders remain untested. |
 | Reminders | Implemented but not fully live tested | A short reminder fired once after store restart in the controlled scheduler test. The Electron desktop notification and voice delivery path has not been observed end to end. |
 | Local voice | Blocked by environment | No configured whisper.cpp executable/model or confirmed microphone result. Speech-to-task routing and local TTS are wired; actual English/Tamil/mixed recognition remains untested. |
@@ -55,7 +55,7 @@ Explicit `remember that ...`, `what do you remember`, `list memories`, and `forg
 
 | Remaining area | Status | Actual evidence and limitation |
 | --- | --- | --- |
-| Browser tabs and YouTube | Partially implemented | Local profile discovery and public URL planning exist; tab detection, channel selection and verified playback remain unimplemented. |
+| Browser tabs and YouTube | Partially implemented | Isolated Chrome and Edge navigation, tab listing, creation, selection and closing passed real tests. User-profile selection, YouTube search, channel/video choice and playback verification remain unimplemented or untested. |
 | Desktop and file operations | Partially implemented | `test:phase6-files-electron` passed for temporary file operations; `test:phase6-windows-electron` passed for controlled WPF window discovery, focus and close. Main-process confirmation and broader application/UI interaction still need end-to-end validation. |
 | Multi-step intelligence | Partially implemented | Sequential supported workflows and partial-result stopping pass tests. Tamil/Tanglish conditional and multi-application flows are incomplete. |
 | Local voice | Blocked by environment | No installed offline recognizer/model or confirmed microphone and Tamil voice. Routing and cancellation have regression coverage only. |
@@ -83,5 +83,13 @@ The controlled WPF test app was discovered, focused and closed by the native hel
 The development app was restarted from `6002094`. Electron logged Observer VRM 0.x, 25 valid VRMA assets, zero asset registry issues and a ready renderer scene. The same VRM 0.x look-at/proxy and development CSP warnings remain. The visible task confirmation loop and application switching from chat have not been manually exercised in this startup check.
 
 An isolated Chrome test used a new disposable profile and navigated only to YLW's local development page. The native helper discovered the Chrome window and its handle, but `controls` failed with `Native helper failed: Dll was not found.` Browser tabs, address value and page-state verification could therefore not be established through this UI Automation path. The test Chrome processes were stopped and the disposable profile was removed after verifying its workspace path. This failure remains unresolved; no browser tab or YouTube success is claimed.
+
+## Browser accessibility and tab integration increment
+
+The helper now returns a bounded exception chain with exception types, HRESULTs and method names when native UI Automation fails; it does not include browser content. A diagnostic run showed an x64 helper on x64 Windows, UIAutomationClient 8.0, and the system UIAutomationCore DLL present and loadable. The earlier `Dll was not found` failure did not recur in 20 repeated isolated Chrome control-tree inspections, so its exact failing dependency remains unidentified. Electron retries a fresh helper process once only for read-only accessibility requests with a DLL/type-initialization failure. It does not retry clicks, text entry, closing or other actions.
+
+Browser tasks now list, create, select and close tabs in a uniquely identified Chrome or Edge window. Tab selection uses a unique title prefix because Chromium appends changing memory-usage text; ambiguous selectors fail without acting. Closing a tab requires its own main-process confirmation, and the native helper verifies that the tab count decreases. Browser navigation targets an accessible address edit, checks focus before sending Enter, and requires the address plus an expected page title before reporting success. Without an expected title it reports only a partial result. These requests remain local and require browser automation permission.
+
+`test:phase6-browser-tabs` and `test:phase6-browser-tabs-edge` passed against disposable isolated profiles. Each test loaded a controlled localhost page, observed the local destination request, verified the address and expected page title, then listed, opened, selected and closed tabs. The tests used the production `UiAutomationService` and `LocalSkills`, and cleaned their disposable profiles. These are real browser actions; they do not prove existing-profile selection, general public-site availability, YouTube results, or playback. The app's chat and confirmation UI have not yet been exercised end to end for browser commands.
 
 The project is still in development. No installer or Setup.exe was generated. Do not treat the incomplete areas as finished.

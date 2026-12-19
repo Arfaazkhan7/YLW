@@ -46,6 +46,14 @@ export class LocalIntentRouter {
     }
     if (/\bfocus\s+(?:the )?(?:current|active) window\b/i.test(lower)) return make('application-control', .86, { ...entities, action: 'focus-window' }, false);
     if (/\b(minimize|maximize|restore)\s+(?:the\s+)?(?:current|active)\s+window\b/i.test(lower)) return make('application-control', .88, { ...entities, action: lower.match(/\b(minimize|maximize|restore)\b/)?.[0] }, false);
+    if (/\b(?:tabs?|new tab)\b/i.test(lower)) {
+      const action = /\b(?:list|show)\b/i.test(lower) ? 'list-tabs'
+        : /\b(?:close)\b/i.test(lower) ? 'close-tab'
+          : /\b(?:switch|select)\b/i.test(lower) ? 'select-tab'
+            : /\b(?:new|open)\b/i.test(lower) ? 'new-tab' : undefined;
+      if (action) return make('browser-operation', entities.browser && (!['close-tab', 'select-tab'].includes(action) || entities.tabTitlePrefix) ? .9 : .5, { ...entities, action }, false, !entities.browser ? 'Which browser: Chrome or Edge?' : 'Which tab title should I use?');
+    }
+    if (/\b(?:navigate|go to)\b/i.test(lower) && entities.website) return make('browser-operation', entities.browser ? .9 : .5, { ...entities, action: 'navigate' }, false, 'Which browser: Chrome or Edge?');
     if (/\b(?:list|show)\s+(?:open\s+|running\s+|visible\s+)?windows\b/i.test(lower)) return make('application-control', .9, { action: 'list-windows' }, false);
     if (/\b(?:switch to|focus)\s+(?:the\s+)?(?:app\s+|application\s+)?[\w .-]{2,50}/i.test(lower) && entities.application) return make('application-control', .87, { ...entities, action: 'switch' }, false);
     if (/\b(?:list|show|find)\b.*\b(?:browser )?profiles?\b|\bbrowser profiles?\b/i.test(lower)) return make('browser-operation', .9, { ...entities, action: 'discover-profiles' }, false);
@@ -86,6 +94,8 @@ function extractEntities(text: string): LocalEntities {
   if (browser === 'chrome' || browser === 'edge') entities.browser = browser;
   const profile = text.match(/\b(?:profile\s+([1-9][0-9]{0,2})|default\s+profile|guest\s+profile)\b/i);
   if (profile) entities.profileId = profile[1] ? `Profile ${profile[1]}` : /guest/i.test(profile[0]) ? 'Guest Profile' : 'Default';
+  const tabTitle = text.match(/\btab\s+(?:named\s+|titled\s+)?["']?([^"']+?)["']?\s*$/i);
+  if (tabTitle && !/^(?:in|on|for|new)$/i.test(tabTitle[1].trim())) entities.tabTitlePrefix = tabTitle[1].trim();
   const website = text.match(/\b(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+\.[a-z]{2,}(?:\/[^\s]*)?/i)?.[0];
   if (website) entities.website = website;
   const named = text.match(/\b(?:file|folder|app(?:lication)?)\s+(?:named\s+)?["']?([^"'.,]+)["']?/i);
