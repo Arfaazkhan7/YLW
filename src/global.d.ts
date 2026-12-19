@@ -45,6 +45,14 @@ declare global {
         get: (id: string) => Promise<YlwTask | null>;
         onEvent: (listener: (event: YlwTaskEvent) => void) => () => void;
       };
+      voice: {
+        recognizerStatus: () => Promise<{ available: boolean; executableConfigured: boolean; modelConfigured: boolean; message: string }>;
+        chooseWhisperExecutable: () => Promise<string | null>;
+        chooseWhisperModel: () => Promise<string | null>;
+        transcribe: (wavBase64: string) => Promise<{ text: string; language: string }>;
+        cancelTranscription: () => void;
+        onPushToTalk: (listener: () => void) => () => void;
+      };
       window: {
         moveBy: (x: number, y: number) => void;
         setDragging: (active: boolean) => void;
@@ -68,7 +76,7 @@ declare global {
   }
 
   interface YlwSettings {
-    schemaVersion: 9;
+    schemaVersion: 10;
     avatarKind: 'observer' | 'vrm';
     avatarPath?: string;
     clickThrough: boolean;
@@ -99,6 +107,9 @@ declare global {
     autonomousBehaviourEnabled: boolean;
     quietMode: boolean;
     humourFrequency: 'low' | 'normal' | 'high';
+    pushToTalkShortcut: string;
+    whisperExecutablePath?: string;
+    whisperModelPath?: string;
     avatarScale: number;
     startWithWindows: boolean;
     lastBounds?: { x: number; y: number; width: number; height: number };

@@ -24,6 +24,7 @@ import { LocalSkills } from './tasks/local-skills';
 import { WorkflowEngine } from './tasks/workflow-engine';
 import { SpatialCoordinateEngine } from './spatial/coordinate-engine';
 import { LocalInteractionController } from './spatial/interaction-controller';
+import { LocalRecognizer } from './voice/local-recognizer';
 import { SettingsStore } from './settings';
 import { CompanionWindow } from './window-manager';
 
@@ -41,6 +42,9 @@ let filesystemPolicy: RestrictedFilesystemPolicy;
 let workflowEngine: WorkflowEngine;
 let spatial: SpatialCoordinateEngine;
 let interactionController: LocalInteractionController;
+let localRecognizer: LocalRecognizer;
+let recognitionController: AbortController | undefined;
+let registeredPushToTalkShortcut: string | undefined;
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
@@ -90,6 +94,7 @@ app.whenReady().then(() => {
   workflowEngine = new WorkflowEngine(securityEngine, new LocalSkills(filesystemPolicy), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
   spatial = new SpatialCoordinateEngine();
   interactionController = new LocalInteractionController(spatial, (state) => companion?.get()?.webContents.send('spatial:state', state));
+  localRecognizer = new LocalRecognizer();
   animationRegistry = createAnimationRegistry(bundledAnimationRoot());
   const observer = bundledAvatarPath();
   try {
@@ -169,6 +174,7 @@ app.whenReady().then(() => {
     } else if (overlay.isVisible()) companion.hide();
     else companion.show();
   });
+  registerPushToTalkShortcut();
 });
 
 function captureDevelopmentRenderer(window: BrowserWindow, url: string): void {
@@ -309,6 +315,11 @@ function registerIpc(): void {
   ipcMain.handle('task:execute', (event, id: unknown, confirmed: unknown) => { assertTrustedSender(event); return workflowEngine.execute(id, confirmed === true); });
   ipcMain.on('task:cancel', (event, id: unknown) => { if (isTrustedSender(event)) workflowEngine.cancel(id); });
   ipcMain.handle('task:get', (event, id: unknown) => { assertTrustedSender(event); return workflowEngine.get(id) ?? null; });
+  ipcMain.handle('voice:recognizer-status', (event) => { assertTrustedSender(event); return localRecognizer.status(settings.get()); });
+  ipcMain.handle('voice:choose-whisper-executable', async (event) => { assertTrustedSender(event); const options = { title: 'Select whisper.cpp executable', properties: ['openFile'] as Array<'openFile'>, filters: [{ name: 'Executable', extensions: ['exe'] }] }; const owner = companion.get(); const result = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options); return result.canceled ? null : result.filePaths[0] ?? null; });
+  ipcMain.handle('voice:choose-whisper-model', async (event) => { assertTrustedSender(event); const options = { title: 'Select local Whisper model', properties: ['openFile'] as Array<'openFile'>, filters: [{ name: 'Whisper model', extensions: ['bin', 'gguf'] }] }; const owner = companion.get(); const result = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options); return result.canceled ? null : result.filePaths[0] ?? null; });
+  ipcMain.handle('voice:transcribe', async (event, wavBase64: unknown) => { assertTrustedSender(event); recognitionController?.abort(); recognitionController = new AbortController(); try { return await localRecognizer.transcribe(wavBase64, settings.get(), recognitionController.signal); } finally { recognitionController = undefined; } });
+  ipcMain.on('voice:cancel-transcription', (event) => { if (isTrustedSender(event)) recognitionController?.abort(); });
   ipcMain.handle('spatial:displays', (event) => { assertTrustedSender(event); return spatial.displays(); });
   ipcMain.handle('spatial:cancel', (event) => { assertTrustedSender(event); return interactionController.cancel('Local interaction cancelled.'); });
   ipcMain.on('avatar:ready', () => {
@@ -362,6 +373,9 @@ function validateSettingsPatch(input: unknown): Record<string, unknown> {
   if (typeof value.autonomousBehaviourEnabled === 'boolean') patch.autonomousBehaviourEnabled = value.autonomousBehaviourEnabled;
   if (typeof value.quietMode === 'boolean') patch.quietMode = value.quietMode;
   if (value.humourFrequency === 'low' || value.humourFrequency === 'normal' || value.humourFrequency === 'high') patch.humourFrequency = value.humourFrequency;
+  if (typeof value.pushToTalkShortcut === 'string' && /^[A-Za-z+]+$/.test(value.pushToTalkShortcut) && value.pushToTalkShortcut.length <= 80) patch.pushToTalkShortcut = value.pushToTalkShortcut;
+  if (typeof value.whisperExecutablePath === 'string' && value.whisperExecutablePath.toLowerCase().endsWith('.exe') && value.whisperExecutablePath.length <= 1024) patch.whisperExecutablePath = value.whisperExecutablePath;
+  if (typeof value.whisperModelPath === 'string' && /\.(bin|gguf)$/i.test(value.whisperModelPath) && value.whisperModelPath.length <= 1024) patch.whisperModelPath = value.whisperModelPath;
   if (typeof value.avatarScale === 'number' && Number.isFinite(value.avatarScale)) patch.avatarScale = value.avatarScale;
   if (typeof value.startWithWindows === 'boolean') patch.startWithWindows = value.startWithWindows;
   return patch;
@@ -413,9 +427,18 @@ function updateSettings(patch: Record<string, unknown>) {
   if (process.platform === 'win32' && Object.prototype.hasOwnProperty.call(patch, 'startWithWindows')) {
     app.setLoginItemSettings({ openAtLogin: next.startWithWindows });
   }
+  if (Object.prototype.hasOwnProperty.call(patch, 'pushToTalkShortcut')) registerPushToTalkShortcut();
   rebuildTrayMenu();
   companion.get()?.webContents.send('settings:changed');
   return next;
+}
+
+function registerPushToTalkShortcut(): void {
+  if (registeredPushToTalkShortcut) globalShortcut.unregister(registeredPushToTalkShortcut);
+  const shortcut = settings.get().pushToTalkShortcut;
+  if (!globalShortcut.register(shortcut, () => companion?.get()?.webContents.send('voice:push-to-talk'))) {
+    console.warn(`[YLW] Push-to-talk shortcut could not be registered: ${shortcut}`);
+  } else registeredPushToTalkShortcut = shortcut;
 }
 
 async function importAvatar(): Promise<{ ok: boolean; error?: string }> {

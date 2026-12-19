@@ -5,7 +5,7 @@ const electron_1 = require("electron");
 const node_fs_1 = require("node:fs");
 const node_path_1 = require("node:path");
 const defaults = {
-    schemaVersion: 9,
+    schemaVersion: 10,
     avatarKind: 'observer',
     clickThrough: false,
     autonomousWalking: true,
@@ -36,6 +36,7 @@ const defaults = {
     autonomousBehaviourEnabled: true,
     quietMode: false,
     humourFrequency: 'normal',
+    pushToTalkShortcut: 'CommandOrControl+Shift+Space',
     avatarScale: 1,
     startWithWindows: false,
 };
@@ -58,7 +59,7 @@ class SettingsStore {
         const next = {
             ...this.value,
             ...patch,
-            schemaVersion: 9,
+            schemaVersion: 10,
         };
         next.avatarScale = clamp(Number(next.avatarScale) || 1, 0.7, 1.35);
         next.clickThrough = Boolean(next.clickThrough);
@@ -89,6 +90,9 @@ class SettingsStore {
         next.autonomousBehaviourEnabled = Boolean(next.autonomousBehaviourEnabled);
         next.quietMode = Boolean(next.quietMode);
         next.humourFrequency = next.humourFrequency === 'low' || next.humourFrequency === 'high' ? next.humourFrequency : 'normal';
+        next.pushToTalkShortcut = sanitiseShortcut(next.pushToTalkShortcut);
+        next.whisperExecutablePath = sanitiseLocalPath(next.whisperExecutablePath, '.exe');
+        next.whisperModelPath = sanitiseLocalPath(next.whisperModelPath, '.bin', '.gguf');
         next.startWithWindows = Boolean(next.startWithWindows);
         next.avatarKind = next.avatarKind === 'vrm' && next.avatarPath ? 'vrm' : 'observer';
         if (next.avatarKind === 'observer')
@@ -118,8 +122,8 @@ class SettingsStore {
         // prior click-through preference must not make the new body-click controls
         // unreachable on the first updated launch.
         const persistedSchemaVersion = value.schemaVersion;
-        const isLegacyAvatarSettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3 && persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8 && persistedSchemaVersion !== 9;
-        const hasPreviousShortcutSemantics = persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8 && persistedSchemaVersion !== 9;
+        const isLegacyAvatarSettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3 && persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8 && persistedSchemaVersion !== 9 && persistedSchemaVersion !== 10;
+        const hasPreviousShortcutSemantics = persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8 && persistedSchemaVersion !== 9 && persistedSchemaVersion !== 10;
         // An old Ollama selection becomes Vireonix automatically. A prior manual
         // Gemini selection retains its model name, but does not enable paid-cloud
         // fallback without the user's explicit new consent.
@@ -157,11 +161,14 @@ class SettingsStore {
             autonomousBehaviourEnabled: value.autonomousBehaviourEnabled !== false,
             quietMode: Boolean(value.quietMode),
             humourFrequency: value.humourFrequency === 'low' || value.humourFrequency === 'high' ? value.humourFrequency : 'normal',
+            pushToTalkShortcut: sanitiseShortcut(value.pushToTalkShortcut),
+            whisperExecutablePath: sanitiseLocalPath(value.whisperExecutablePath, '.exe'),
+            whisperModelPath: sanitiseLocalPath(value.whisperModelPath, '.bin', '.gguf'),
             avatarScale: clamp(Number(value.avatarScale) || 1, 0.7, 1.35),
             startWithWindows: Boolean(value.startWithWindows),
             lastBounds: value.lastBounds && isValidBounds(value.lastBounds) ? value.lastBounds : undefined,
             lastAvatarPosition: value.lastAvatarPosition && isValidAvatarPosition(value.lastAvatarPosition) ? value.lastAvatarPosition : undefined,
-            schemaVersion: 9,
+            schemaVersion: 10,
         };
     }
     write() {
@@ -186,6 +193,15 @@ function sanitiseDirectories(value) {
     if (!Array.isArray(value))
         return [];
     return [...new Set(value.filter((path) => typeof path === 'string' && path.length > 0 && path.length <= 1024))].slice(0, 12);
+}
+function sanitiseShortcut(value) {
+    return typeof value === 'string' && /^[A-Za-z+]+$/.test(value) && value.length <= 80 ? value : defaults.pushToTalkShortcut;
+}
+function sanitiseLocalPath(value, ...extensions) {
+    if (typeof value !== 'string' || value.length > 1024)
+        return undefined;
+    const candidate = value.trim();
+    return extensions.some((extension) => candidate.toLowerCase().endsWith(extension)) ? candidate : undefined;
 }
 function isValidBounds(value) {
     return [value.x, value.y, value.width, value.height].every(Number.isFinite)

@@ -17,7 +17,8 @@
     "dist:win": "npm run build && electron-builder --win nsis",
     "typecheck": "tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
     "test:phase2-security": "npm run build:main && node scripts/phase2-security-test.js",
-    "test:phase3-tasks": "npm run build:main && node scripts/phase3-task-test.js"
+    "test:phase3-tasks": "npm run build:main && node scripts/phase3-task-test.js",
+    "test:phase5b-voice": "npm run build:main && node scripts/phase5b-voice-test.js"
   },
   "dependencies": {
     "@pixiv/three-vrm": "^3.4.2",

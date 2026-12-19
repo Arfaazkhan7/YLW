@@ -50,6 +50,14 @@ const api = {
         get: (id) => electron_1.ipcRenderer.invoke('task:get', id),
         onEvent: (listener) => { const callback = (_event, value) => listener(value); electron_1.ipcRenderer.on('task:event', callback); return () => electron_1.ipcRenderer.removeListener('task:event', callback); },
     },
+    voice: {
+        recognizerStatus: () => electron_1.ipcRenderer.invoke('voice:recognizer-status'),
+        chooseWhisperExecutable: () => electron_1.ipcRenderer.invoke('voice:choose-whisper-executable'),
+        chooseWhisperModel: () => electron_1.ipcRenderer.invoke('voice:choose-whisper-model'),
+        transcribe: (wavBase64) => electron_1.ipcRenderer.invoke('voice:transcribe', wavBase64),
+        cancelTranscription: () => electron_1.ipcRenderer.send('voice:cancel-transcription'),
+        onPushToTalk: (listener) => { const callback = () => listener(); electron_1.ipcRenderer.on('voice:push-to-talk', callback); return () => electron_1.ipcRenderer.removeListener('voice:push-to-talk', callback); },
+    },
     window: {
         moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),
         setDragging: (active) => electron_1.ipcRenderer.send('window:drag-state', active),

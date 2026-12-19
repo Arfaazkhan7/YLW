@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { AvatarStage, type AvatarAnimationCommand, type PalmScreenPositions } from './avatar/AvatarStage';
 import { LocalSpeechController } from './voice/LocalSpeechController';
+import { PushToTalkRecorder } from './voice/PushToTalkRecorder';
 
 type RoutineStep = 'idle' | 'arms-crossed' | 'sit-down';
 type ChatMessage = { id: string; role: 'user' | 'assistant'; text: string; response?: YlwAiResponse };
@@ -39,6 +40,8 @@ export default function App() {
   const [aiNotice, setAiNotice] = useState('');
   const [geminiKey, setGeminiKey] = useState('');
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [recognizerNotice, setRecognizerNotice] = useState('');
+  const [listening, setListening] = useState(false);
   const [routineStep, setRoutineStep] = useState<RoutineStep>('idle');
   const [routinePauseUntil, setRoutinePauseUntil] = useState(0);
   const visualTest = useMemo(() => new URLSearchParams(window.location.search).get('visualTest'), []);
@@ -69,6 +72,7 @@ export default function App() {
   const liveWalkStateRef = useRef<WalkState>({ phase: 'IDLE', direction: null, sequence: 0 });
   const activeChatRequest = useRef<string | null>(null);
   const speechRef = useRef<LocalSpeechController | null>(null);
+  const recorderRef = useRef<PushToTalkRecorder | null>(null);
 
   if (!speechRef.current) speechRef.current = new LocalSpeechController(() => ({ enabled: settings?.speechEnabled ?? false, muted: settings?.speechMuted ?? true, rate: settings?.speechRate ?? 1, volume: settings?.speechVolume ?? 0.85, voiceUri: settings?.speechVoiceUri }));
 
@@ -164,6 +168,7 @@ export default function App() {
     const stopTaskEvents = window.ylw.tasks.onEvent((event) => {
       if (event.type === 'task-failed' || event.type === 'task-cancelled') say(event.message);
     });
+    const stopPushToTalk = window.ylw.voice.onPushToTalk(() => { void toggleListening(); });
     void window.ylw.window.getWalkState().then((state) => {
       liveWalkStateRef.current = state;
       setWalkState(state);
@@ -179,6 +184,7 @@ export default function App() {
       stopAvatarPosition();
       stopAiStream();
       stopTaskEvents();
+      stopPushToTalk();
       window.clearTimeout(clearMessage.current);
       window.clearTimeout(clickTimer.current);
       window.clearTimeout(previewFallbackTimer.current);
@@ -373,8 +379,28 @@ export default function App() {
     setDragEnabled(false);
   };
 
-  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'avatarScale' | 'startWithWindows'>>) => {
+  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'pushToTalkShortcut' | 'whisperExecutablePath' | 'whisperModelPath' | 'avatarScale' | 'startWithWindows'>>) => {
     void window.ylw.settings.update(patch).then(setSettings);
+  };
+  const toggleListening = async () => {
+    if (!settings?.microphoneAccessEnabled) { setRecognizerNotice('Enable microphone access in Privacy & safety before using push-to-talk.'); return; }
+    if (!listening) {
+      try {
+        const status = await window.ylw.voice.recognizerStatus();
+        if (!status.available) { setRecognizerNotice(`${status.message} whisper.cpp tiny/base models are typically about 75–150 MB; multilingual models are larger.`); return; }
+        speechRef.current?.stop();
+        recorderRef.current ??= new PushToTalkRecorder();
+        await recorderRef.current.start(); setListening(true); setRecognizerNotice('Listening locally…');
+      } catch (error) { setRecognizerNotice(error instanceof Error ? error.message : 'Microphone recording could not start.'); }
+      return;
+    }
+    try {
+      const wav = await recorderRef.current?.stop(); setListening(false);
+      if (!wav) throw new Error('No local recording is available.');
+      setRecognizerNotice('Transcribing locally…');
+      const transcript = await window.ylw.voice.transcribe(wav);
+      setChatText(transcript.text); setRecognizerNotice(`Recognized (${transcript.language}): ${transcript.text}`);
+    } catch (error) { setListening(false); setRecognizerNotice(error instanceof Error ? error.message : 'Local transcription failed.'); }
   };
   const sendChat = () => {
     const text = chatText.trim();
@@ -591,6 +617,10 @@ export default function App() {
           <label className="follow-range">Speech speed <input type="range" min="0.7" max="1.4" step="0.1" value={settings.speechRate} onChange={(event) => updateSettings({ speechRate: Number(event.target.value) })} /><span>{settings.speechRate.toFixed(1)}</span></label>
           <label className="follow-range">Speech volume <input type="range" min="0" max="1" step="0.05" value={settings.speechVolume} onChange={(event) => updateSettings({ speechVolume: Number(event.target.value) })} /><span>{Math.round(settings.speechVolume * 100)}</span></label>
           <div className="ai-settings-actions"><button onClick={() => updateSettings({ speechMuted: !settings.speechMuted })}>{settings.speechMuted ? 'Unmute speech' : 'Mute speech'}</button><button onClick={() => speechRef.current?.stop()}>Stop speaking</button></div>
+          <div className="ai-provider-note"><strong>Offline push-to-talk</strong><span>{recognizerNotice || 'Requires a user-selected local whisper.cpp executable and model. Audio is deleted after transcription.'}</span></div>
+          <label>Push-to-talk shortcut <input value={settings.pushToTalkShortcut} maxLength={80} onChange={(event) => updateSettings({ pushToTalkShortcut: event.target.value })} /></label>
+          <div className="ai-settings-actions"><button onClick={() => void window.ylw.voice.chooseWhisperExecutable().then((path) => path && updateSettings({ whisperExecutablePath: path }))}>Choose whisper.exe</button><button onClick={() => void window.ylw.voice.chooseWhisperModel().then((path) => path && updateSettings({ whisperModelPath: path }))}>Choose model</button></div>
+          <div className="ai-settings-actions"><button onClick={() => void toggleListening()}>{listening ? 'Stop listening' : 'Push-to-talk'}</button><button onClick={() => { recorderRef.current?.cancel(); window.ylw.voice.cancelTranscription(); setListening(false); setRecognizerNotice('Listening cancelled.'); }}>Cancel listening</button></div>
           <label><input type="checkbox" checked={settings.geminiBackupEnabled} onChange={(event) => updateSettings({ geminiBackupEnabled: event.target.checked })} /> Enable Gemini backup after Vireonix fails</label>
           <label>Gemini backup model <input value={settings.geminiModel} maxLength={120} onChange={(event) => updateSettings({ geminiModel: event.target.value })} placeholder="gemini-2.5-flash" /></label>
           <div className="gemini-key">
@@ -666,6 +696,7 @@ export default function App() {
               placeholder="Tell YLW what you need..."
               aria-label="Message for YLW"
             />
+            <button className={listening ? 'chat-stop' : 'chat-send'} onMouseDown={(event) => event.preventDefault()} onClick={() => void toggleListening()} aria-label={listening ? 'Stop local listening' : 'Start local push-to-talk'}>{listening ? 'Mic…' : 'Mic'}</button>
             {chatBusy ? <button className="chat-stop" onMouseDown={(event) => event.preventDefault()} onClick={cancelChat}>Stop</button> : <button className="chat-send" onMouseDown={(event) => event.preventDefault()} onClick={sendChat} disabled={!chatText.trim()}>Send</button>}
           </div>
         </section>

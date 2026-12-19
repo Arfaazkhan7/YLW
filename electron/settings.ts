@@ -7,7 +7,7 @@ export type AiProvider = 'vireonix';
 export type YlwPersonality = 'friendly' | 'playful' | 'focused';
 
 export interface AppSettings {
-  schemaVersion: 9;
+  schemaVersion: 10;
   avatarKind: AvatarKind;
   avatarPath?: string;
   clickThrough: boolean;
@@ -38,6 +38,9 @@ export interface AppSettings {
   autonomousBehaviourEnabled: boolean;
   quietMode: boolean;
   humourFrequency: 'low' | 'normal' | 'high';
+  pushToTalkShortcut: string;
+  whisperExecutablePath?: string;
+  whisperModelPath?: string;
   avatarScale: number;
   startWithWindows: boolean;
   lastBounds?: { x: number; y: number; width: number; height: number };
@@ -45,7 +48,7 @@ export interface AppSettings {
 }
 
 const defaults: AppSettings = {
-  schemaVersion: 9,
+  schemaVersion: 10,
   avatarKind: 'observer',
   clickThrough: false,
   autonomousWalking: true,
@@ -76,6 +79,7 @@ const defaults: AppSettings = {
   autonomousBehaviourEnabled: true,
   quietMode: false,
   humourFrequency: 'normal',
+  pushToTalkShortcut: 'CommandOrControl+Shift+Space',
   avatarScale: 1,
   startWithWindows: false,
 };
@@ -102,7 +106,7 @@ export class SettingsStore {
     const next: AppSettings = {
       ...this.value,
       ...patch,
-      schemaVersion: 9,
+      schemaVersion: 10,
     };
 
     next.avatarScale = clamp(Number(next.avatarScale) || 1, 0.7, 1.35);
@@ -134,6 +138,9 @@ export class SettingsStore {
     next.autonomousBehaviourEnabled = Boolean(next.autonomousBehaviourEnabled);
     next.quietMode = Boolean(next.quietMode);
     next.humourFrequency = next.humourFrequency === 'low' || next.humourFrequency === 'high' ? next.humourFrequency : 'normal';
+    next.pushToTalkShortcut = sanitiseShortcut(next.pushToTalkShortcut);
+    next.whisperExecutablePath = sanitiseLocalPath(next.whisperExecutablePath, '.exe');
+    next.whisperModelPath = sanitiseLocalPath(next.whisperModelPath, '.bin', '.gguf');
     next.startWithWindows = Boolean(next.startWithWindows);
     next.avatarKind = next.avatarKind === 'vrm' && next.avatarPath ? 'vrm' : 'observer';
     if (next.avatarKind === 'observer') delete next.avatarPath;
@@ -161,8 +168,8 @@ export class SettingsStore {
     // prior click-through preference must not make the new body-click controls
     // unreachable on the first updated launch.
     const persistedSchemaVersion = (value as { schemaVersion?: number }).schemaVersion;
-    const isLegacyAvatarSettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3 && persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8 && persistedSchemaVersion !== 9;
-    const hasPreviousShortcutSemantics = persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8 && persistedSchemaVersion !== 9;
+    const isLegacyAvatarSettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3 && persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8 && persistedSchemaVersion !== 9 && persistedSchemaVersion !== 10;
+    const hasPreviousShortcutSemantics = persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8 && persistedSchemaVersion !== 9 && persistedSchemaVersion !== 10;
     // An old Ollama selection becomes Vireonix automatically. A prior manual
     // Gemini selection retains its model name, but does not enable paid-cloud
     // fallback without the user's explicit new consent.
@@ -200,11 +207,14 @@ export class SettingsStore {
       autonomousBehaviourEnabled: value.autonomousBehaviourEnabled !== false,
       quietMode: Boolean(value.quietMode),
       humourFrequency: value.humourFrequency === 'low' || value.humourFrequency === 'high' ? value.humourFrequency : 'normal',
+      pushToTalkShortcut: sanitiseShortcut(value.pushToTalkShortcut),
+      whisperExecutablePath: sanitiseLocalPath(value.whisperExecutablePath, '.exe'),
+      whisperModelPath: sanitiseLocalPath(value.whisperModelPath, '.bin', '.gguf'),
       avatarScale: clamp(Number(value.avatarScale) || 1, 0.7, 1.35),
       startWithWindows: Boolean(value.startWithWindows),
       lastBounds: value.lastBounds && isValidBounds(value.lastBounds) ? value.lastBounds : undefined,
       lastAvatarPosition: value.lastAvatarPosition && isValidAvatarPosition(value.lastAvatarPosition) ? value.lastAvatarPosition : undefined,
-      schemaVersion: 9,
+      schemaVersion: 10,
     };
   }
 
@@ -230,6 +240,15 @@ function sanitiseModelName(value: unknown, fallback: string): string {
 function sanitiseDirectories(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return [...new Set(value.filter((path): path is string => typeof path === 'string' && path.length > 0 && path.length <= 1024))].slice(0, 12);
+}
+
+function sanitiseShortcut(value: unknown): string {
+  return typeof value === 'string' && /^[A-Za-z+]+$/.test(value) && value.length <= 80 ? value : defaults.pushToTalkShortcut;
+}
+function sanitiseLocalPath(value: unknown, ...extensions: string[]): string | undefined {
+  if (typeof value !== 'string' || value.length > 1024) return undefined;
+  const candidate = value.trim();
+  return extensions.some((extension) => candidate.toLowerCase().endsWith(extension)) ? candidate : undefined;
 }
 
 function isValidBounds(value: NonNullable<AppSettings['lastBounds']>): boolean {
