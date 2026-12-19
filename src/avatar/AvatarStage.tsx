@@ -1,8 +1,7 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { VRMLoaderPlugin, VRMUtils, type VRM, type VRMHumanBoneName } from '@pixiv/three-vrm';
+import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm';
 import {
   VRMAnimationLoaderPlugin,
   createVRMAnimationClip,
@@ -35,18 +34,12 @@ interface AnimatedAvatar {
   dispose?: () => void;
 }
 
-const SKIN = 0xf4b28f;
-const HAIR = 0x3a1d18;
-const HAIR_LIGHT = 0x603021;
-const SWEATER = 0xfff4ee;
-const DENIM = 0x9aabba;
-// The repaired albedo is a calibrated frontal projection. This is the widest
-// full-body shoulder turn that keeps its unprojected rear geometry hidden.
-const TEXTURE_SAFE_TURN_ANGLE = Math.PI / 24;
+const WORLD_UNITS_PER_PIXEL = 10.3 / 485;
 
 export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimationIds, animationIds, animationCommand, onAvatarError }: AvatarStageProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const walkStateRef = useRef<WalkState>(walkState);
+  const avatarPositionRef = useRef<AvatarOverlayPosition>({ x: 180, y: 262 });
   const idleAnimationIdsRef = useRef<string[]>(idleAnimationIds);
   const animationIdsRef = useRef<string[]>(animationIds);
   const animationCommandRef = useRef<AvatarAnimationCommand | null>(animationCommand);
@@ -58,6 +51,7 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
     host: THREE.Group;
     active: AnimatedAvatar | null;
     renderer: THREE.WebGLRenderer;
+    placeAvatar: () => void;
   } | null>(null);
 
   useEffect(() => {
@@ -101,22 +95,31 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
 
     const host = new THREE.Group();
     scene.add(host);
-    // The reconstructed VRM is mandatory. The legacy procedural avatar remains
-    // in the source tree only as a recoverable development asset; it is never
-    // instantiated as a loading or error fallback.
-    const runtime = { host, active: null as AnimatedAvatar | null, renderer };
+    const placeAvatar = () => {
+      const active = runtime.active;
+      if (!active) return;
+      const { x, y } = avatarPositionRef.current;
+      active.root.position.set(
+        (x - renderedWidth / 2) * WORLD_UNITS_PER_PIXEL,
+        camera.position.y + (renderedHeight / 2 - y) * WORLD_UNITS_PER_PIXEL,
+        0,
+      );
+    };
+    // The overlay and WebGL context remain persistent. Observer is moved by
+    // this root transform rather than by moving the layered native window.
+    const runtime = { host, active: null as AnimatedAvatar | null, renderer, placeAvatar };
     stateRef.current = runtime;
 
-    const resize = () => {
+    const resize = (force = false) => {
       const width = element.clientWidth;
       const height = element.clientHeight;
       // BrowserWindow position changes can produce redundant layout observer
       // notifications. Reallocating the WebGL drawing buffer for an unchanged
       // size clears a transparent canvas for a frame and looks like a blink.
-      if (!width || !height || (width === renderedWidth && height === renderedHeight)) return;
+      if (!width || !height || (!force && width === renderedWidth && height === renderedHeight)) return;
       renderedWidth = width;
       renderedHeight = height;
-      const viewHeight = 10.3;
+      const viewHeight = height * WORLD_UNITS_PER_PIXEL;
       const aspect = width / height;
       camera.left = -(viewHeight * aspect) / 2;
       camera.right = (viewHeight * aspect) / 2;
@@ -124,9 +127,11 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
       camera.bottom = -viewHeight / 2;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height, false);
+      placeAvatar();
     };
-    const resizeObserver = new ResizeObserver(resize);
+    const resizeObserver = new ResizeObserver(() => resize());
     resizeObserver.observe(element);
+    resize(true);
 
     let contextLost = false;
     const onContextLost = (event: Event) => {
@@ -175,8 +180,20 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
   useEffect(() => {
     const state = stateRef.current;
     if (!state) return;
-    state.host.scale.setScalar(scale);
+    // Scale only the character root. Scaling the shared overlay host would
+    // also scale its screen-space position and looks like an automatic zoom.
+    state.active?.root.scale.setScalar(scale);
   }, [scale]);
+
+  useEffect(() => {
+    const applyPosition = (position: AvatarOverlayPosition) => {
+      avatarPositionRef.current = position;
+      stateRef.current?.placeAvatar();
+    };
+    const stop = window.ylw.onAvatarPosition(applyPosition);
+    void window.ylw.window.getAvatarPosition().then(applyPosition);
+    return stop;
+  }, []);
 
   useEffect(() => {
     const state = stateRef.current;
@@ -224,6 +241,8 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
         avatar.root.userData.ylwWalkState = walkStateRef.current;
         state.host.add(avatar.root);
         state.active = avatar;
+        avatar.root.scale.setScalar(scale);
+        state.placeAvatar();
         const command = animationCommandRef.current;
         if (command?.kind === 'play') void avatar.play?.(command.id, command.loop);
         else if (command?.kind === 'pause') avatar.pause?.();
@@ -241,228 +260,6 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
   }, [avatarUrl, onAvatarError]);
 
   return <div className="avatar-stage" ref={hostRef} aria-label="YLW 3D companion" />;
-}
-
-function createYlwAvatar(): AnimatedAvatar {
-  const root = new THREE.Group();
-  root.name = 'YLW Original Procedural 3D Avatar';
-  root.rotation.y = -0.05;
-
-  const skin = standard(SKIN, 0.65, 0.08);
-  const hair = standard(HAIR, 0.76, 0.04);
-  const hairLight = standard(HAIR_LIGHT, 0.72, 0.04);
-  const sweater = standard(SWEATER, 0.9, 0.03);
-  const denim = standard(DENIM, 0.82, 0.05);
-  const shoe = standard(0xfffaf7, 0.78, 0.06);
-  const dark = standard(0x281719, 0.55, 0.1);
-
-  // The hierarchy deliberately mirrors a small humanoid rig so arms, head and legs can be animated independently.
-  const hips = new THREE.Group();
-  hips.name = 'hips';
-  hips.position.y = -0.45;
-  root.add(hips);
-
-  const torso = new THREE.Group();
-  torso.name = 'spine';
-  torso.position.y = 0.55;
-  hips.add(torso);
-  const sweaterBody = mesh(new RoundedBoxGeometry(1.72, 1.22, 0.7, 7, 0.19), sweater, [0, 0, 0]);
-  torso.add(sweaterBody);
-  const hem = mesh(new THREE.TorusGeometry(0.71, 0.055, 10, 32), standard(0xf0d8d0, 0.86), [0, -0.59, 0.01], [Math.PI / 2, 0, 0]);
-  hem.scale.x = 1.12;
-  torso.add(hem);
-  torso.add(heartBadge(dark));
-
-  const neck = mesh(new THREE.CylinderGeometry(0.24, 0.25, 0.26, 16), skin, [0, 0.78, 0]);
-  torso.add(neck);
-
-  const head = new THREE.Group();
-  head.name = 'head';
-  head.position.y = 1.58;
-  torso.add(head);
-  const face = mesh(new THREE.SphereGeometry(0.98, 32, 24), skin, [0, 0.1, 0.13]);
-  face.scale.set(1, 1.08, 0.8);
-  head.add(face);
-
-  // Dense cap and individual tube locks keep the characteristic long brown hair visible from every side.
-  const cap = mesh(new THREE.SphereGeometry(1.02, 32, 24, 0, Math.PI * 2, 0, Math.PI * 0.66), hair, [0, 0.29, -0.02]);
-  cap.scale.set(1.03, 1.03, 0.92);
-  head.add(cap);
-  addHairLocks(head, hair, hairLight);
-  addFringe(head, hair);
-  addFace(head, dark, skin);
-  addBow(head, sweater);
-
-  const leftArm = arm(sweater, skin, -1, 0.45);
-  leftArm.position.set(-0.92, 0.34, 0);
-  leftArm.rotation.z = 0.82;
-  torso.add(leftArm);
-  const rightArm = arm(sweater, skin, 1, 0.45);
-  rightArm.position.set(0.92, 0.34, 0);
-  rightArm.rotation.z = -0.82;
-  torso.add(rightArm);
-
-  const leftLeg = leg(denim, shoe);
-  leftLeg.position.set(-0.43, -0.42, 0);
-  leftLeg.rotation.z = 0.06;
-  hips.add(leftLeg);
-  const rightLeg = leg(denim, shoe);
-  rightLeg.position.set(0.43, -0.42, 0);
-  rightLeg.rotation.z = -0.06;
-  hips.add(rightLeg);
-
-  let reactionUntil = 0;
-  const eyes = head.userData.eyes as THREE.Group[];
-  const bodyBase = root.scale.clone();
-  return {
-    root,
-    react: () => { reactionUntil = performance.now() + 560; },
-    update: (elapsed) => {
-      const blinkPhase = elapsed % 4.8;
-      const blink = blinkPhase < 0.13 ? 0.12 + blinkPhase * 5.8 : blinkPhase < 0.22 ? 0.65 : 1;
-      eyes.forEach((eye) => { eye.scale.y = blink; });
-      torso.scale.y = 1 + Math.sin(elapsed * 2.15) * 0.012;
-      head.rotation.z = Math.sin(elapsed * 1.3) * 0.018;
-      root.rotation.y = -0.05 + Math.sin(elapsed * 0.72) * 0.028;
-      const hoverLift = root.userData.ylwHovered ? 0.09 : 0;
-      root.position.y += (hoverLift - root.position.y) * 0.12;
-      const remaining = reactionUntil - performance.now();
-      const pulse = remaining > 0 ? 1 + Math.sin((1 - remaining / 560) * Math.PI) * 0.09 : 1;
-      root.scale.copy(bodyBase).multiplyScalar(pulse);
-    },
-  };
-}
-
-function arm(sleeveMaterial: THREE.Material, skinMaterial: THREE.Material, side: number, _length: number): THREE.Group {
-  const group = new THREE.Group();
-  group.name = side < 0 ? 'leftUpperArm' : 'rightUpperArm';
-  const sleeve = mesh(new THREE.CapsuleGeometry(0.27, 0.68, 7, 14), sleeveMaterial, [0, 0.33, 0]);
-  group.add(sleeve);
-  const hand = mesh(new THREE.SphereGeometry(0.3, 18, 14), skinMaterial, [0, 0.88, 0.03]);
-  hand.scale.set(0.88, 1, 0.78);
-  group.add(hand);
-  return group;
-}
-
-function leg(denimMaterial: THREE.Material, shoeMaterial: THREE.Material): THREE.Group {
-  const group = new THREE.Group();
-  group.name = 'upperLeg';
-  const trouser = mesh(new THREE.CapsuleGeometry(0.37, 1.32, 7, 16), denimMaterial, [0, -0.6, 0]);
-  trouser.scale.z = 0.82;
-  group.add(trouser);
-  const cuff = mesh(new THREE.TorusGeometry(0.34, 0.055, 8, 24), standard(0x8298aa, 0.82), [0, -1.28, 0], [Math.PI / 2, 0, 0]);
-  cuff.scale.z = 0.84;
-  group.add(cuff);
-  const footwear = mesh(new RoundedBoxGeometry(0.78, 0.34, 0.95, 6, 0.17), shoeMaterial, [0, -1.55, 0.17]);
-  group.add(footwear);
-  return group;
-}
-
-function addFace(head: THREE.Group, dark: THREE.Material, skin: THREE.Material): void {
-  const eyes: THREE.Group[] = [];
-  [-0.36, 0.36].forEach((x) => {
-    const eye = new THREE.Group();
-    eye.position.set(x, 0.2, 0.81);
-    const white = mesh(new THREE.SphereGeometry(0.29, 20, 16), standard(0xfffcf8, 0.3), [0, 0, 0]);
-    white.scale.set(0.92, 1.12, 0.25);
-    const iris = mesh(new THREE.SphereGeometry(0.18, 18, 14), standard(0x553025, 0.48), [0, -0.01, 0.22]);
-    iris.scale.z = 0.28;
-    const pupil = mesh(new THREE.SphereGeometry(0.095, 16, 12), standard(0x160d0c, 0.35), [0, -0.005, 0.275]);
-    pupil.scale.z = 0.24;
-    const glint = mesh(new THREE.SphereGeometry(0.042, 10, 8), standard(0xffffff, 0.25), [-0.045, 0.06, 0.31]);
-    glint.scale.z = 0.2;
-    eye.add(white, iris, pupil, glint);
-    head.add(eye);
-    eyes.push(eye);
-    const brow = mesh(new THREE.CapsuleGeometry(0.035, 0.23, 4, 8), dark, [x, 0.59, 0.81], [0, 0, x < 0 ? -1.36 : 1.36]);
-    head.add(brow);
-  });
-  const mouth = mesh(new THREE.SphereGeometry(0.2, 18, 12), standard(0xd9706d, 0.45), [0, -0.34, 0.84]);
-  mouth.scale.set(1.1, 0.74, 0.22);
-  head.add(mouth);
-  [-0.57, 0.57].forEach((x) => {
-    const blush = mesh(new THREE.SphereGeometry(0.15, 14, 10), standard(0xef8d83, 0.65), [x, -0.15, 0.75]);
-    blush.scale.set(1.45, 0.36, 0.1);
-    head.add(blush);
-    const pearl = mesh(new THREE.SphereGeometry(0.075, 12, 10), standard(0xffffff, 0.22), [x * 1.45, -0.08, 0.55]);
-    head.add(pearl);
-  });
-  head.userData.eyes = eyes;
-  void skin;
-}
-
-function addHairLocks(head: THREE.Group, hair: THREE.Material, highlight: THREE.Material): void {
-  const points = [-0.82, -0.62, -0.42, 0.42, 0.62, 0.82];
-  points.forEach((x, index) => {
-    const direction = Math.sign(x);
-    const outer = Math.abs(x) > 0.7;
-    const curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(x * 0.78, 0.52, -0.1),
-      new THREE.Vector3(x * 1.22, -0.12, 0.02),
-      new THREE.Vector3(x * (outer ? 1.27 : 0.95), -1.1, -0.04),
-      new THREE.Vector3(x * (outer ? 0.82 : 1.1), -1.78 + (index % 2) * 0.25, 0.04),
-    ]);
-    const lock = mesh(new THREE.TubeGeometry(curve, 24, outer ? 0.14 : 0.12, 10, false), hair);
-    head.add(lock);
-    if (index % 2 === 0) {
-      const shineCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(x * 0.75 + direction * 0.06, 0.4, 0.12),
-        new THREE.Vector3(x * 1.05 + direction * 0.07, -0.5, 0.16),
-        new THREE.Vector3(x * 0.93 + direction * 0.04, -1.15, 0.16),
-      ]);
-      head.add(mesh(new THREE.TubeGeometry(shineCurve, 16, 0.018, 6, false), highlight));
-    }
-  });
-  const back = mesh(new THREE.SphereGeometry(1.02, 28, 20), hair, [0, -0.25, -0.2]);
-  back.scale.set(1.05, 1.65, 0.78);
-  head.add(back);
-}
-
-function addFringe(head: THREE.Group, hair: THREE.Material): void {
-  [-0.55, -0.25, 0.05, 0.35, 0.58].forEach((x, index) => {
-    const curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(x * 0.9, 0.85, 0.46),
-      new THREE.Vector3(x * 1.05, 0.53, 0.79),
-      new THREE.Vector3(x * 0.72 + (index - 2) * 0.04, 0.33, 0.86),
-    ]);
-    head.add(mesh(new THREE.TubeGeometry(curve, 16, 0.115, 8, false), hair));
-  });
-}
-
-function addBow(head: THREE.Group, material: THREE.Material): void {
-  const bow = new THREE.Group();
-  bow.name = 'white hair bow';
-  bow.position.set(0.76, 0.48, 0.53);
-  const left = mesh(new THREE.SphereGeometry(0.28, 16, 12), material, [-0.22, 0.04, 0]);
-  left.scale.set(1.25, 0.72, 0.48);
-  const right = mesh(new THREE.SphereGeometry(0.28, 16, 12), material, [0.22, 0.04, 0]);
-  right.scale.set(1.25, 0.72, 0.48);
-  const knot = mesh(new THREE.SphereGeometry(0.13, 14, 10), standard(0xf2dbcf, 0.75), [0, 0.02, 0.12]);
-  bow.add(left, right, knot);
-  head.add(bow);
-}
-
-function heartBadge(material: THREE.Material): THREE.Mesh {
-  const shape = new THREE.Shape();
-  shape.moveTo(0, -0.13);
-  shape.bezierCurveTo(-0.34, -0.35, -0.43, 0.07, -0.2, 0.18);
-  shape.bezierCurveTo(-0.07, 0.25, 0, 0.12, 0, 0.06);
-  shape.bezierCurveTo(0, 0.12, 0.07, 0.25, 0.2, 0.18);
-  shape.bezierCurveTo(0.43, 0.07, 0.34, -0.35, 0, -0.13);
-  const badge = mesh(new THREE.ShapeGeometry(shape), material, [0, 0.02, 0.361]);
-  badge.scale.set(0.45, 0.45, 0.45);
-  return badge;
-}
-
-function mesh(geometry: THREE.BufferGeometry, material: THREE.Material, position?: [number, number, number], rotation?: [number, number, number]): THREE.Mesh {
-  const item = new THREE.Mesh(geometry, material);
-  if (position) item.position.set(...position);
-  if (rotation) item.rotation.set(...rotation);
-  return item;
-}
-
-function standard(color: THREE.ColorRepresentation, roughness = 0.75, metalness = 0.02): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color, roughness, metalness });
 }
 
 const DEFAULT_IDLE_ANIMATION = 'idle/happy-idle.vrma';
@@ -495,6 +292,10 @@ async function loadObserverVrm(url: string, idleAnimationIds: string[], animatio
   turnRoot.name = 'Observer full-body locomotion pivot';
   turnRoot.add(vrm.scene);
   const player = new VrmAnimationPlayer(vrm, idleAnimationIds);
+  // The clips required for a normal locomotion transition are cached before
+  // autonomous movement is eligible to begin. Other downloaded clips remain
+  // lazy so the overlay stays light on integrated GPUs.
+  void player.preload([DEFAULT_IDLE_ANIMATION, WALK_ANIMATION]);
   if (new URLSearchParams(window.location.search).get('animationTest') === '1') {
     const failures = await player.validateAll(animationIds);
     console.info(`[YLW] VRMA Observer compatibility test: ${animationIds.length - failures.length}/${animationIds.length} clips loaded.`);
@@ -508,7 +309,6 @@ async function loadObserverVrm(url: string, idleAnimationIds: string[], animatio
   let acknowledgedTurn = -1;
   let previousWalkSequence = -1;
   let previousWalkPhase: WalkState['phase'] | null = null;
-  let reactionUntil = 0;
   let nextIdleVariation = performance.now() + idleDelay();
 
   return {
@@ -516,10 +316,7 @@ async function loadObserverVrm(url: string, idleAnimationIds: string[], animatio
     play: (id, loop) => player.play(id, loop),
     pause: () => player.pause(),
     returnToIdle: () => player.returnToIdle(),
-    react: () => {
-      reactionUntil = performance.now() + 460;
-      void player.play('reaction/clap.vrma', false);
-    },
+    react: () => { void player.play('reaction/clap.vrma', false); },
     update: (_elapsed, delta) => {
       const walkState = turnRoot.userData.ylwWalkState as WalkState | undefined;
       const direction = walkState?.direction;
@@ -551,11 +348,6 @@ async function loadObserverVrm(url: string, idleAnimationIds: string[], animatio
         nextIdleVariation = performance.now() + idleDelay();
       }
 
-      // Observer has no standard expression shape keys. This optional, tiny
-      // root pulse is purely a body-level acknowledgement and never edits the asset.
-      const remaining = reactionUntil - performance.now();
-      const pulse = remaining > 0 ? 1 + Math.sin((1 - remaining / 460) * Math.PI) * 0.018 : 1;
-      turnRoot.scale.setScalar(pulse);
       const hoverLift = turnRoot.userData.ylwHovered ? 0.055 : 0;
       vrm.scene.position.y += (baseY + hoverLift - vrm.scene.position.y) * Math.min(1, delta * 9);
       player.update(delta);
@@ -626,6 +418,12 @@ class VrmAnimationPlayer {
     return Boolean(this.current?.loop && this.current.id.startsWith('idle/'));
   }
 
+  async preload(ids: string[]): Promise<void> {
+    await Promise.all(ids.map((id) => this.load(id).catch((error: unknown) => {
+      console.warn(`[YLW] Essential animation preload failed for ${id}.`, error);
+    })));
+  }
+
   async validateAll(ids: string[]): Promise<string[]> {
     const failures: string[] = [];
     for (const id of ids) {
@@ -683,7 +481,11 @@ function removeHorizontalRootMotion(clip: THREE.AnimationClip, vrm: VRM): THREE.
   const hips = vrm.humanoid?.getNormalizedBoneNode('hips');
   if (!hips) return clip;
   const trackName = `${hips.uuid}.position`;
-  const tracks = clip.tracks.map((track) => {
+  const rootScaleTrack = `${vrm.scene.uuid}.scale`;
+  const tracks = clip.tracks.flatMap((track) => {
+    // The stage owns the global character scale. A malformed animation must
+    // never be able to zoom the entire avatar through a root scale track.
+    if (track.name === rootScaleTrack) return [];
     if (track.name !== trackName || !(track instanceof THREE.VectorKeyframeTrack)) return track;
     const result = track.clone() as THREE.VectorKeyframeTrack;
     for (let index = 0; index < result.values.length; index += 3) {
@@ -697,201 +499,6 @@ function removeHorizontalRootMotion(clip: THREE.AnimationClip, vrm: VRM): THREE.
 
 function idleDelay(): number {
   return 28000 + Math.random() * 27000;
-}
-
-async function loadVrm(url: string, renderer: THREE.WebGLRenderer): Promise<AnimatedAvatar> {
-  const loader = new GLTFLoader();
-  loader.register((parser) => new VRMLoaderPlugin(parser));
-  const gltf = await loader.loadAsync(url);
-  const vrm = gltf.userData.vrm as VRM | undefined;
-  if (!vrm) throw new Error('This file did not contain a readable VRM 0.x or VRM 1.0 avatar.');
-  // VRM 1.0 uses glTF coordinates as-is. Rotating every avatar as VRM 0.x
-  // invalidates its calibrated presentation and can expose masked geometry.
-  if (vrm.meta?.metaVersion === '0') VRMUtils.rotateVRM0(vrm);
-  configureVrmMaterials(vrm.scene, renderer);
-  const box = new THREE.Box3().setFromObject(vrm.scene);
-  const height = box.max.y - box.min.y;
-  if (!Number.isFinite(height) || height < 0.01) throw new Error('The imported VRM has no visible geometry.');
-  const targetHeight = 5.25;
-  vrm.scene.scale.setScalar(targetHeight / height);
-  const positioned = new THREE.Box3().setFromObject(vrm.scene);
-  vrm.scene.position.y = -2.35 - positioned.min.y;
-  const baseY = vrm.scene.position.y;
-  // The calibrated renderer view faces the avatar's +Z front. A separate
-  // pivot preserves that approved front orientation while allowing the entire
-  // body (not just the head) to turn toward desktop movement.
-  const turnRoot = new THREE.Group();
-  turnRoot.name = 'YLW full-body locomotion pivot';
-  turnRoot.add(vrm.scene);
-  const frontFacing = new THREE.Quaternion();
-  const targetFacing = new THREE.Quaternion();
-  const upAxis = new THREE.Vector3(0, 1, 0);
-  let acknowledgedTurn = -1;
-  const staticValidation = new URLSearchParams(window.location.search).get('staticAvatar') === '1';
-  let reactionUntil = 0;
-  const baseScale = vrm.scene.scale.clone();
-  const bones = getHumanoidBones(vrm);
-  const restRotations = new Map<THREE.Object3D, THREE.Euler>();
-  Object.values(bones).forEach((bone) => { if (bone) restRotations.set(bone, bone.rotation.clone()); });
-  const blink = createBlinkController();
-  vrm.expressionManager?.setValue('blink', 0);
-  return {
-    root: turnRoot,
-    react: () => { reactionUntil = performance.now() + 560; },
-    update: (elapsed, delta) => {
-      // `?staticAvatar=1` is a development-only visual acceptance mode. It
-      // leaves skinning, expressions, spring bones, and hover motion untouched
-      // so the exported rest pose can be verified before animation is enabled.
-      if (staticValidation) return;
-      const walkState = turnRoot.userData.ylwWalkState as WalkState | undefined;
-      const isWalking = walkState?.phase === 'WALKING';
-      const direction = walkState?.direction;
-      const walkDirection = direction === 'LEFT' ? -1 : 1;
-      // The avatar's calibrated front is its current zero-yaw pose. Use a
-      // quaternion rather than Euler assignment so a reversal takes the
-      // shortest smooth route and never snaps or mirrors the character.
-      const targetYaw = direction === 'LEFT' ? -TEXTURE_SAFE_TURN_ANGLE : direction === 'RIGHT' ? TEXTURE_SAFE_TURN_ANGLE : 0;
-      targetFacing.copy(frontFacing).multiply(new THREE.Quaternion().setFromAxisAngle(upAxis, targetYaw));
-      // With the texture-safe shoulder angle this reaches the completion
-      // tolerance in roughly 350 ms, and the main process proceeds only when
-      // that geometric condition is met.
-      turnRoot.quaternion.slerp(targetFacing, 1 - Math.exp(-delta * 7));
-      if (
-        walkState?.phase === 'TURNING'
-        && direction
-        && acknowledgedTurn !== walkState.sequence
-        && turnRoot.quaternion.angleTo(targetFacing) < 0.012
-      ) {
-        acknowledgedTurn = walkState.sequence;
-        window.ylw.avatar.turnComplete(walkState.sequence);
-      }
-      const phase = elapsed * 7.2;
-      // Blink is independent of locomotion. Idle eyes are always fully open
-      // (weight 0); the controller briefly moves 0 -> 1 -> 0 at randomized intervals.
-      vrm.expressionManager?.setValue('blink', blink.update(delta));
-      applyHumanoidPose(bones, restRotations, isWalking, walkDirection, phase, delta);
-      const hoverLift = turnRoot.userData.ylwHovered ? 0.09 : 0;
-      const walkBounce = isWalking ? Math.abs(Math.sin(phase)) * 0.025 : 0;
-      vrm.scene.position.y += (baseY + hoverLift + walkBounce - vrm.scene.position.y) * Math.min(1, delta * 9);
-      const remaining = reactionUntil - performance.now();
-      const pulse = remaining > 0 ? 1 + Math.sin((1 - remaining / 560) * Math.PI) * 0.045 : 1;
-      vrm.scene.scale.copy(baseScale).multiplyScalar(pulse);
-      vrm.expressionManager?.setValue('happy', remaining > 0 ? 0.35 : 0);
-      // The repaired avatar has a stable static rig but its exported
-      // constraint/spring-bone simulation is not suitable for runtime. Apply
-      // only facial morphs; the mapped raw humanoid bones below are animated
-      // directly and need no secondary physics update.
-      vrm.expressionManager?.update();
-    },
-  };
-}
-
-type HumanoidBones = Partial<Record<VRMHumanBoneName, THREE.Object3D>>;
-
-function getHumanoidBones(vrm: VRM): HumanoidBones {
-  const names: VRMHumanBoneName[] = [
-    'hips', 'spine', 'chest', 'neck', 'head',
-    'leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm',
-    'leftUpperLeg', 'rightUpperLeg', 'leftLowerLeg', 'rightLowerLeg',
-    'leftFoot', 'rightFoot',
-  ];
-  return Object.fromEntries(names.map((name) => [name, vrm.humanoid?.getRawBoneNode(name)])) as HumanoidBones;
-}
-
-function createBlinkController() {
-  let untilNext = 2.2 + Math.random() * 3.8;
-  let progress = -1;
-  const duration = 0.19;
-  return {
-    update(delta: number): number {
-      if (progress < 0) {
-        untilNext -= delta;
-        if (untilNext > 0) return 0;
-        progress = 0;
-      }
-      progress += delta / duration;
-      if (progress >= 1) {
-        progress = -1;
-        untilNext = 2.5 + Math.random() * 4.5;
-        return 0;
-      }
-      // A smooth closed peak, with open eyes at both ends of the blink.
-      return Math.sin(progress * Math.PI);
-    },
-  };
-}
-
-function applyHumanoidPose(
-  bones: HumanoidBones,
-  rest: Map<THREE.Object3D, THREE.Euler>,
-  walking: boolean,
-  direction: number,
-  phase: number,
-  delta: number,
-): void {
-  const set = (name: VRMHumanBoneName, x = 0, y = 0, z = 0) => {
-    const bone = bones[name];
-    const base = bone && rest.get(bone);
-    if (!bone || !base) return;
-    const blend = Math.min(1, delta * 10);
-    bone.rotation.x += (base.x + x - bone.rotation.x) * blend;
-    bone.rotation.y += (base.y + y - bone.rotation.y) * blend;
-    bone.rotation.z += (base.z + z - bone.rotation.z) * blend;
-  };
-  if (!walking) {
-    set('spine', 0, 0, Math.sin(phase * 0.16) * 0.012);
-    set('chest', 0, 0, Math.sin(phase * 0.16 + 0.4) * 0.01);
-    set('neck', 0, 0, 0);
-    set('head', 0, Math.sin(phase * 0.11) * 0.025, Math.sin(phase * 0.17) * 0.014);
-    for (const name of ['leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm', 'leftUpperLeg', 'rightUpperLeg', 'leftLowerLeg', 'rightLowerLeg', 'leftFoot', 'rightFoot'] as VRMHumanBoneName[]) set(name);
-    return;
-  }
-  const stride = Math.sin(phase) * 0.44;
-  const leftStride = stride;
-  const rightStride = -stride;
-  const knee = (value: number) => Math.max(0, -value) * 0.58;
-  set('hips', 0, Math.sin(phase * 2) * 0.025, Math.sin(phase) * 0.035 * direction);
-  set('spine', 0, 0, Math.sin(phase) * -0.035 * direction);
-  set('chest', 0, 0, Math.sin(phase) * -0.025 * direction);
-  set('neck', 0, 0, 0);
-  set('head', Math.sin(phase * 2) * 0.018, Math.sin(phase) * 0.04 * direction, 0);
-  set('leftUpperLeg', leftStride);
-  set('rightUpperLeg', rightStride);
-  set('leftLowerLeg', knee(leftStride));
-  set('rightLowerLeg', knee(rightStride));
-  set('leftFoot', Math.max(0, leftStride) * -0.22);
-  set('rightFoot', Math.max(0, rightStride) * -0.22);
-  set('leftUpperArm', -rightStride * 0.55);
-  set('rightUpperArm', -leftStride * 0.55);
-  set('leftLowerArm', 0.08 + Math.max(0, rightStride) * 0.18);
-  set('rightLowerArm', 0.08 + Math.max(0, leftStride) * 0.18);
-}
-
-function configureVrmMaterials(root: THREE.Object3D, renderer: THREE.WebGLRenderer): void {
-  root.traverse((item) => {
-    const meshItem = item as THREE.Mesh;
-    if (!meshItem.isMesh) return;
-    meshItem.frustumCulled = true;
-    const materials = Array.isArray(meshItem.material) ? meshItem.material : [meshItem.material];
-    materials.forEach((material) => {
-      if (!material) return;
-      const standard = material as THREE.MeshStandardMaterial;
-      const map = standard.map;
-      if (map) {
-        map.colorSpace = THREE.SRGBColorSpace;
-        map.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
-      }
-      // Alpha is an intentional part of the front approval material: it hides
-      // mesh regions that were never visible in the corrected reference. Use a
-      // depth-writing cutout instead of blended layers to prevent z-fighting.
-      if (standard.transparent) {
-        standard.transparent = false;
-        standard.alphaTest = Math.max(standard.alphaTest, 0.1);
-        standard.depthWrite = true;
-      }
-      material.needsUpdate = true;
-    });
-  });
 }
 
 function disposeObject(root: THREE.Object3D): void {

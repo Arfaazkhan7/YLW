@@ -18,8 +18,11 @@ const api = {
   window: {
     moveBy: (x: number, y: number) => ipcRenderer.send('window:move-by', x, y),
     setDragging: (active: boolean) => ipcRenderer.send('window:drag-state', active),
+    setInteractionPaused: (active: boolean) => ipcRenderer.send('window:interaction-paused', active),
+    setInteractionRegions: (regions: unknown) => ipcRenderer.send('window:interaction-regions', regions),
     testWalk: (direction: 'LEFT' | 'RIGHT') => ipcRenderer.send('window:test-walk', direction),
     getWalkState: () => ipcRenderer.invoke('window:get-walk-state'),
+    getAvatarPosition: () => ipcRenderer.invoke('window:get-avatar-position'),
     showContextMenu: () => ipcRenderer.send('window:show-context-menu'),
     hide: () => ipcRenderer.send('window:hide'),
   },
@@ -52,6 +55,11 @@ const api = {
     const callback = (_event: Electron.IpcRendererEvent, state: unknown) => listener(state);
     ipcRenderer.on('companion:walk-state', callback);
     return () => ipcRenderer.removeListener('companion:walk-state', callback);
+  },
+  onAvatarPosition: (listener: (position: unknown) => void) => {
+    const callback = (_event: Electron.IpcRendererEvent, position: unknown) => listener(position);
+    ipcRenderer.on('companion:avatar-position', callback);
+    return () => ipcRenderer.removeListener('companion:avatar-position', callback);
   },
 };
 

@@ -19,8 +19,11 @@ const api = {
     window: {
         moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),
         setDragging: (active) => electron_1.ipcRenderer.send('window:drag-state', active),
+        setInteractionPaused: (active) => electron_1.ipcRenderer.send('window:interaction-paused', active),
+        setInteractionRegions: (regions) => electron_1.ipcRenderer.send('window:interaction-regions', regions),
         testWalk: (direction) => electron_1.ipcRenderer.send('window:test-walk', direction),
         getWalkState: () => electron_1.ipcRenderer.invoke('window:get-walk-state'),
+        getAvatarPosition: () => electron_1.ipcRenderer.invoke('window:get-avatar-position'),
         showContextMenu: () => electron_1.ipcRenderer.send('window:show-context-menu'),
         hide: () => electron_1.ipcRenderer.send('window:hide'),
     },
@@ -53,6 +56,11 @@ const api = {
         const callback = (_event, state) => listener(state);
         electron_1.ipcRenderer.on('companion:walk-state', callback);
         return () => electron_1.ipcRenderer.removeListener('companion:walk-state', callback);
+    },
+    onAvatarPosition: (listener) => {
+        const callback = (_event, position) => listener(position);
+        electron_1.ipcRenderer.on('companion:avatar-position', callback);
+        return () => electron_1.ipcRenderer.removeListener('companion:avatar-position', callback);
     },
 };
 electron_1.contextBridge.exposeInMainWorld('ylw', api);

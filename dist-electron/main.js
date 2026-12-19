@@ -87,7 +87,7 @@ electron_1.app.whenReady().then(() => {
         if (isDevelopment)
             console.info(`[YLW] Autonomous walking state: ${state.phase} ${state.direction ?? ''} #${state.sequence}`);
         companion?.get()?.webContents.send('companion:walk-state', state);
-    });
+    }, (position) => companion?.get()?.webContents.send('companion:avatar-position', position));
     const baseUrl = isDevelopment
         ? process.env.VITE_DEV_SERVER_URL
         : (0, node_url_1.pathToFileURL)((0, node_path_1.join)(__dirname, '..', 'dist-renderer', 'index.html')).toString();
@@ -128,6 +128,21 @@ electron_1.app.whenReady().then(() => {
 function captureDevelopmentRenderer(window, url) {
     if (!isDevelopment || process.env.YLW_CAPTURE !== '1')
         return;
+    if (process.env.YLW_CAPTURE_SEQUENCE === '1') {
+        [2000, 4000, 6000, 8000, 10000].forEach((delay, index) => {
+            setTimeout(() => {
+                void window.webContents.capturePage().then((image) => {
+                    if (image.isEmpty())
+                        throw new Error('The renderer frame capture returned an empty image.');
+                    const output = (0, node_path_1.join)(electron_1.app.getAppPath(), 'docs', 'diagnostics', `overlay-motion-${String(index + 1).padStart(2, '0')}.png`);
+                    (0, node_fs_1.mkdirSync)((0, node_path_1.join)(electron_1.app.getAppPath(), 'docs', 'diagnostics'), { recursive: true });
+                    (0, node_fs_1.writeFileSync)(output, image.toPNG());
+                    console.info(`[YLW] Captured overlay motion frame: ${output}`);
+                }).catch((error) => console.error('[YLW] Overlay motion capture failed', error));
+            }, delay);
+        });
+        return;
+    }
     const canvasCapture = process.env.YLW_WALK_TEST === '1';
     const requestedName = process.env.YLW_CAPTURE_NAME;
     const name = requestedName && /^[a-z0-9-]+\.png$/i.test(requestedName)
@@ -165,7 +180,17 @@ function registerIpc() {
         }
     });
     electron_1.ipcMain.on('window:drag-state', (_event, active) => {
-        companion.setAutonomousPaused(Boolean(active));
+        companion.setDragging(Boolean(active));
+    });
+    electron_1.ipcMain.on('window:interaction-paused', (_event, active) => companion.setAutonomousPaused(Boolean(active)));
+    electron_1.ipcMain.on('window:interaction-regions', (_event, input) => {
+        if (!Array.isArray(input))
+            return;
+        const regions = input
+            .filter((value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value))
+            .map((value) => ({ x: value.x, y: value.y, width: value.width, height: value.height }))
+            .filter((value) => ([value.x, value.y, value.width, value.height].every((coordinate) => typeof coordinate === 'number' && Number.isFinite(coordinate))));
+        companion.setInteractionRegions(regions);
     });
     electron_1.ipcMain.on('window:hide', () => companion.hide());
     electron_1.ipcMain.on('window:show-context-menu', () => showContextMenu());
@@ -174,12 +199,15 @@ function registerIpc() {
             companion.testWalk(direction);
     });
     electron_1.ipcMain.handle('window:get-walk-state', () => companion.getWalkState());
+    electron_1.ipcMain.handle('window:get-avatar-position', () => companion.getAvatarOverlayPosition());
     electron_1.ipcMain.handle('avatar:get-url', () => (activeAvatarPath() ? 'ylw-avatar://active' : null));
     electron_1.ipcMain.handle('animations:list', () => animationRegistry.animations);
     electron_1.ipcMain.on('avatar:ready', () => {
         const window = companion.get();
         if (window)
             window.webContents.send('companion:walk-state', companion.getWalkState());
+        if (window)
+            window.webContents.send('companion:avatar-position', companion.getAvatarOverlayPosition());
         if (window && developmentUrl)
             captureDevelopmentRenderer(window, developmentUrl);
         if (visualTest === 'idle-window-move' || visualTest === 'drag') {

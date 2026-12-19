@@ -23,8 +23,8 @@ button { font: inherit; }
 .speech {
   position: absolute;
   z-index: 2;
-  top: 24px;
-  left: 50%;
+  top: calc(var(--avatar-y) - 212px);
+  left: var(--avatar-x);
   max-width: 238px;
   transform: translateX(-50%);
   padding: 8px 12px;
@@ -42,8 +42,8 @@ button { font: inherit; }
 .quick-actions {
   position: absolute;
   z-index: 3;
-  right: 14px;
-  bottom: 10px;
+  left: calc(var(--avatar-x) + 112px);
+  top: calc(var(--avatar-y) + 104px);
   display: flex;
   gap: 4px;
   padding: 4px;
@@ -71,8 +71,8 @@ button { font: inherit; }
 .settings-popover {
   position: absolute;
   z-index: 5;
-  top: 62px;
-  left: 50%;
+  top: calc(var(--avatar-y) - 138px);
+  left: var(--avatar-x);
   width: 234px;
   transform: translateX(-50%);
   padding: 12px;
@@ -96,8 +96,8 @@ button { font: inherit; }
 .animation-popover {
   position: absolute;
   z-index: 6;
-  top: 40px;
-  left: 50%;
+  top: calc(var(--avatar-y) - 190px);
+  left: var(--avatar-x);
   width: 294px;
   max-height: 400px;
   transform: translateX(-50%);

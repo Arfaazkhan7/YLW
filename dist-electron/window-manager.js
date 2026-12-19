@@ -9,30 +9,42 @@ const WINDOW_HEIGHT = 485;
 const WALK_CYCLE_SECONDS = 1.167;
 const WALK_PIXELS_PER_CYCLE = 84;
 const WALK_PIXELS_PER_SECOND = WALK_PIXELS_PER_CYCLE / WALK_CYCLE_SECONDS;
+const AVATAR_HITBOX = { left: 145, right: 145, top: 165, bottom: 150 };
+const AVATAR_EDGE_MARGIN = 26;
 class CompanionWindow {
     settings;
     onWalkState;
+    onAvatarPosition;
     window = null;
     autoTimer;
     autoStartTimer;
     autoStopTimer;
     autoDestination;
     autoPaused = false;
-    movingAutomatically = false;
     previousAutoStep = 0;
     autoPositionX = 0;
-    autoPositionY = 0;
+    overlayBounds = { x: 0, y: 0, width: WINDOW_WIDTH, height: WINDOW_HEIGHT };
+    avatarPosition = { x: 0, y: 0 };
     persistTimer;
     visualTestTimer;
+    interactionTimer;
+    clickThrough = false;
+    dragging = false;
+    interactionRegions = [];
+    ignoringMouseEvents;
     walkState = { phase: 'IDLE', direction: null, sequence: 0 };
-    constructor(settings, onWalkState) {
+    constructor(settings, onWalkState, onAvatarPosition) {
         this.settings = settings;
         this.onWalkState = onWalkState;
+        this.onAvatarPosition = onAvatarPosition;
     }
     create(url) {
-        const bounds = this.initialBounds(this.settings.get());
+        const initialDisplay = this.initialDisplay(this.settings.get());
+        this.overlayBounds = { ...initialDisplay.workArea };
+        this.avatarPosition = this.initialAvatarPosition(this.settings.get(), this.overlayBounds);
+        this.clickThrough = this.settings.get().clickThrough;
         this.window = new electron_1.BrowserWindow({
-            ...bounds,
+            ...this.overlayBounds,
             transparent: true,
             frame: false,
             resizable: false,
@@ -53,22 +65,26 @@ class CompanionWindow {
         });
         this.window.setAlwaysOnTop(true, 'screen-saver');
         this.window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-        this.window.setIgnoreMouseEvents(this.settings.get().clickThrough, { forward: true });
+        this.window.setIgnoreMouseEvents(true, { forward: true });
         this.window.removeMenu();
         this.window.loadURL(url);
-        this.window.on('moved', () => { if (!this.movingAutomatically)
-            this.schedulePersistBounds(); });
         this.window.on('closed', () => {
             this.stopAutonomousWalking();
             if (this.persistTimer)
                 clearTimeout(this.persistTimer);
             if (this.visualTestTimer)
                 clearInterval(this.visualTestTimer);
+            if (this.interactionTimer)
+                clearInterval(this.interactionTimer);
             this.persistTimer = undefined;
+            this.interactionTimer = undefined;
             this.window = null;
         });
-        electron_1.screen.on('display-metrics-changed', () => this.ensureVisible());
-        electron_1.screen.on('display-removed', () => this.ensureVisible());
+        electron_1.screen.on('display-metrics-changed', () => this.ensureOverlayVisible());
+        electron_1.screen.on('display-removed', () => this.ensureOverlayVisible());
+        this.interactionTimer = setInterval(() => this.refreshMouseInteractivity(), 33);
+        this.emitAvatarPosition();
+        this.refreshMouseInteractivity();
         this.setAutonomousWalking(this.settings.get().autonomousWalking);
         return this.window;
     }
@@ -77,6 +93,12 @@ class CompanionWindow {
     }
     getWalkState() {
         return { ...this.walkState };
+    }
+    getAvatarOverlayPosition() {
+        return {
+            x: this.avatarPosition.x - this.overlayBounds.x,
+            y: this.avatarPosition.y - this.overlayBounds.y,
+        };
     }
     confirmTurn(sequence) {
         if (this.walkState.phase !== 'TURNING'
@@ -102,15 +124,15 @@ class CompanionWindow {
         this.setAutonomousPaused(true);
     }
     moveBy(deltaX, deltaY) {
-        if (!this.window || this.settings.get().clickThrough)
+        if (!this.window || this.clickThrough)
             return;
-        const current = this.window.getBounds();
-        const proposed = this.clampBounds({
-            ...current,
-            x: current.x + deltaX,
-            y: current.y + deltaY,
-        });
-        this.setPositionIfChanged(proposed.x, proposed.y);
+        const candidate = { x: this.avatarPosition.x + deltaX, y: this.avatarPosition.y + deltaY };
+        const destinationDisplay = electron_1.screen.getDisplayNearestPoint(candidate);
+        const area = destinationDisplay.workArea;
+        if (area.x !== this.overlayBounds.x || area.y !== this.overlayBounds.y || area.width !== this.overlayBounds.width || area.height !== this.overlayBounds.height) {
+            this.useDisplay(destinationDisplay);
+        }
+        this.setAvatarPosition(candidate.x, candidate.y, true);
     }
     setAutonomousWalking(enabled) {
         this.stopAutonomousWalking();
@@ -122,21 +144,15 @@ class CompanionWindow {
             return;
         this.autoPaused = paused;
         this.stopAutonomousWalking();
+        this.refreshMouseInteractivity();
         if (!paused && this.settings.get().autonomousWalking && this.window?.isVisible())
             this.scheduleNextWalk();
     }
     resetPosition() {
         if (!this.window)
             return;
-        const display = electron_1.screen.getPrimaryDisplay();
-        const { workArea } = display;
-        const bounds = {
-            x: workArea.x + workArea.width - WINDOW_WIDTH - 18,
-            y: workArea.y + workArea.height - WINDOW_HEIGHT - 8,
-            width: WINDOW_WIDTH,
-            height: WINDOW_HEIGHT,
-        };
-        this.window.setBounds(bounds);
+        this.useDisplay(electron_1.screen.getPrimaryDisplay());
+        this.setAvatarPosition(this.overlayBounds.x + this.overlayBounds.width - AVATAR_HITBOX.right - AVATAR_EDGE_MARGIN, this.overlayBounds.y + this.overlayBounds.height - AVATAR_HITBOX.bottom - AVATAR_EDGE_MARGIN, false);
         this.persistBounds();
     }
     /** A short deterministic route used by the renderer's animation test panel. */
@@ -144,19 +160,16 @@ class CompanionWindow {
         if (!this.window || this.autoPaused || !this.window.isVisible())
             return;
         this.stopAutonomousWalking();
-        const current = this.window.getBounds();
-        const area = electron_1.screen.getDisplayNearestPoint({ x: current.x + current.width / 2, y: current.y + current.height / 2 }).workArea;
-        const minimum = area.x + 12;
-        const maximum = area.x + area.width - current.width - 12;
-        const distance = Math.min(240, direction === 'LEFT' ? current.x - minimum : maximum - current.x);
+        const minimum = this.overlayBounds.x + AVATAR_HITBOX.left + AVATAR_EDGE_MARGIN;
+        const maximum = this.overlayBounds.x + this.overlayBounds.width - AVATAR_HITBOX.right - AVATAR_EDGE_MARGIN;
+        const distance = Math.min(240, direction === 'LEFT' ? this.avatarPosition.x - minimum : maximum - this.avatarPosition.x);
         if (distance < 8)
             return;
-        this.autoPositionX = current.x;
-        this.autoPositionY = current.y;
-        this.autoDestination = current.x + (direction === 'LEFT' ? -distance : distance);
+        this.autoPositionX = this.avatarPosition.x;
+        this.autoDestination = this.avatarPosition.x + (direction === 'LEFT' ? -distance : distance);
         this.emitWalkState('TURNING', direction);
     }
-    /** Development-only physical movement checks for transparent-window stability. */
+    /** Development-only scene-space movement checks for transparent-overlay stability. */
     runVisualMovementTest(mode) {
         if (!this.window || !this.window.isVisible())
             return;
@@ -165,8 +178,8 @@ class CompanionWindow {
             clearInterval(this.visualTestTimer);
         if (mode === 'drag')
             this.setAutonomousPaused(true);
-        const start = this.window.getBounds();
-        const distance = Math.min(180, Math.max(60, Math.floor(start.width / 2)));
+        const start = { ...this.avatarPosition };
+        const distance = Math.min(180, Math.max(60, Math.floor(this.overlayBounds.width / 6)));
         const duration = 7000;
         const started = Date.now();
         let previousX = start.x;
@@ -178,11 +191,8 @@ class CompanionWindow {
             const x = start.x + Math.round(Math.sin(progress * Math.PI * 2) * distance);
             if (mode === 'drag')
                 this.moveBy(x - previousX, 0);
-            else {
-                this.movingAutomatically = true;
-                this.setPositionIfChanged(x, start.y);
-                this.movingAutomatically = false;
-            }
+            else
+                this.setAvatarPosition(x, start.y, false);
             previousX = x;
             if (progress < 1)
                 return;
@@ -191,23 +201,95 @@ class CompanionWindow {
             if (mode === 'drag')
                 this.moveBy(start.x - previousX, 0);
             else
-                this.setPositionIfChanged(start.x, start.y);
+                this.setAvatarPosition(start.x, start.y, false);
             console.info(`[YLW] Visual movement test completed: ${mode}.`);
         }, 32);
     }
     setClickThrough(enabled) {
-        this.window?.setIgnoreMouseEvents(enabled, { forward: true });
+        this.clickThrough = enabled;
+        this.refreshMouseInteractivity();
     }
-    initialBounds(settings) {
-        if (settings.lastBounds)
-            return this.clampBounds(settings.lastBounds);
-        const primary = electron_1.screen.getPrimaryDisplay().workArea;
+    setDragging(active) {
+        this.dragging = active;
+        this.setAutonomousPaused(active);
+        this.refreshMouseInteractivity();
+    }
+    setInteractionRegions(regions) {
+        this.interactionRegions = regions.filter((region) => (Number.isFinite(region.x) && Number.isFinite(region.y)
+            && Number.isFinite(region.width) && Number.isFinite(region.height)
+            && region.width > 0 && region.height > 0));
+        this.refreshMouseInteractivity();
+    }
+    initialDisplay(settings) {
+        if (settings.lastAvatarPosition)
+            return electron_1.screen.getDisplayNearestPoint(settings.lastAvatarPosition);
+        if (settings.lastBounds) {
+            return electron_1.screen.getDisplayNearestPoint({
+                x: settings.lastBounds.x + settings.lastBounds.width / 2,
+                y: settings.lastBounds.y + settings.lastBounds.height / 2,
+            });
+        }
+        return electron_1.screen.getPrimaryDisplay();
+    }
+    initialAvatarPosition(settings, bounds) {
+        if (settings.lastAvatarPosition)
+            return this.clampAvatarPosition(settings.lastAvatarPosition.x, settings.lastAvatarPosition.y, bounds);
+        // Migrate the old 360x485 native companion position to the equivalent
+        // full-body pivot coordinate in the stationary overlay.
+        if (settings.lastBounds) {
+            return this.clampAvatarPosition(settings.lastBounds.x + settings.lastBounds.width / 2, settings.lastBounds.y + Math.round(settings.lastBounds.height * 0.54), bounds);
+        }
+        return this.clampAvatarPosition(bounds.x + bounds.width - AVATAR_HITBOX.right - AVATAR_EDGE_MARGIN, bounds.y + bounds.height - AVATAR_HITBOX.bottom - AVATAR_EDGE_MARGIN, bounds);
+    }
+    setAvatarPosition(x, y, persist) {
+        const next = this.clampAvatarPosition(x, y, this.overlayBounds);
+        if (next.x === this.avatarPosition.x && next.y === this.avatarPosition.y)
+            return;
+        this.avatarPosition = next;
+        this.emitAvatarPosition();
+        if (persist)
+            this.schedulePersistBounds();
+    }
+    clampAvatarPosition(x, y, bounds) {
         return {
-            x: primary.x + primary.width - WINDOW_WIDTH - 18,
-            y: primary.y + primary.height - WINDOW_HEIGHT - 8,
-            width: WINDOW_WIDTH,
-            height: WINDOW_HEIGHT,
+            x: Math.round(Math.max(bounds.x + AVATAR_HITBOX.left + AVATAR_EDGE_MARGIN, Math.min(x, bounds.x + bounds.width - AVATAR_HITBOX.right - AVATAR_EDGE_MARGIN))),
+            y: Math.round(Math.max(bounds.y + AVATAR_HITBOX.top + AVATAR_EDGE_MARGIN, Math.min(y, bounds.y + bounds.height - AVATAR_HITBOX.bottom - AVATAR_EDGE_MARGIN))),
         };
+    }
+    emitAvatarPosition() {
+        this.onAvatarPosition({
+            x: this.avatarPosition.x - this.overlayBounds.x,
+            y: this.avatarPosition.y - this.overlayBounds.y,
+        });
+    }
+    useDisplay(display) {
+        const nextBounds = display.workArea;
+        const changed = nextBounds.x !== this.overlayBounds.x || nextBounds.y !== this.overlayBounds.y
+            || nextBounds.width !== this.overlayBounds.width || nextBounds.height !== this.overlayBounds.height;
+        this.overlayBounds = { ...nextBounds };
+        this.avatarPosition = this.clampAvatarPosition(this.avatarPosition.x, this.avatarPosition.y, this.overlayBounds);
+        // This is intentionally the only non-startup resize/reposition of the
+        // native window, and happens solely when the active display changes.
+        if (changed)
+            this.window?.setBounds(this.overlayBounds);
+        this.emitAvatarPosition();
+    }
+    refreshMouseInteractivity() {
+        if (!this.window || this.window.isDestroyed())
+            return;
+        const cursor = electron_1.screen.getCursorScreenPoint();
+        const local = { x: cursor.x - this.overlayBounds.x, y: cursor.y - this.overlayBounds.y };
+        const onAvatar = cursor.x >= this.avatarPosition.x - AVATAR_HITBOX.left
+            && cursor.x <= this.avatarPosition.x + AVATAR_HITBOX.right
+            && cursor.y >= this.avatarPosition.y - AVATAR_HITBOX.top
+            && cursor.y <= this.avatarPosition.y + AVATAR_HITBOX.bottom;
+        const onControl = this.interactionRegions.some((region) => (local.x >= region.x && local.x <= region.x + region.width
+            && local.y >= region.y && local.y <= region.y + region.height));
+        const ignore = this.clickThrough || !(this.dragging || onAvatar || onControl);
+        if (ignore === this.ignoringMouseEvents)
+            return;
+        this.ignoringMouseEvents = ignore;
+        this.window.setIgnoreMouseEvents(ignore, { forward: true });
     }
     scheduleNextWalk() {
         if (this.autoPaused || !this.window?.isVisible() || !this.settings.get().autonomousWalking)
@@ -221,22 +303,19 @@ class CompanionWindow {
         this.autoStartTimer = undefined;
         if (this.autoPaused || !this.window?.isVisible() || !this.settings.get().autonomousWalking)
             return;
-        const current = this.window.getBounds();
-        const area = electron_1.screen.getDisplayNearestPoint({ x: current.x + current.width / 2, y: current.y + current.height / 2 }).workArea;
-        const minX = area.x + 12;
-        const maxX = area.x + area.width - current.width - 12;
+        const minX = this.overlayBounds.x + AVATAR_HITBOX.left + AVATAR_EDGE_MARGIN;
+        const maxX = this.overlayBounds.x + this.overlayBounds.width - AVATAR_HITBOX.right - AVATAR_EDGE_MARGIN;
         if (maxX <= minX)
             return;
         const forcedDirection = process.env.YLW_WALK_TEST_DIRECTION;
         let destination = forcedDirection === 'LEFT' ? minX
             : forcedDirection === 'RIGHT' ? maxX
                 : minX + Math.round(Math.random() * (maxX - minX));
-        if (Math.abs(destination - current.x) < 140)
+        if (Math.abs(destination - this.avatarPosition.x) < 140)
             destination = destination < (minX + maxX) / 2 ? maxX : minX;
-        this.autoPositionX = current.x;
-        this.autoPositionY = current.y;
+        this.autoPositionX = this.avatarPosition.x;
         this.autoDestination = destination;
-        const direction = destination < current.x ? 'LEFT' : 'RIGHT';
+        const direction = destination < this.avatarPosition.x ? 'LEFT' : 'RIGHT';
         // Intentionally do not move the BrowserWindow here. The renderer sends an
         // IPC acknowledgment from its quaternion turn completion instead.
         this.emitWalkState('TURNING', direction);
@@ -253,9 +332,7 @@ class CompanionWindow {
         const nextX = this.autoPositionX + direction * WALK_PIXELS_PER_SECOND * elapsed;
         const arrived = direction < 0 ? nextX <= this.autoDestination : nextX >= this.autoDestination;
         this.autoPositionX = arrived ? this.autoDestination : nextX;
-        this.movingAutomatically = true;
-        this.setPositionIfChanged(this.autoPositionX, this.autoPositionY);
-        this.movingAutomatically = false;
+        this.setAvatarPosition(this.autoPositionX, this.avatarPosition.y, false);
         if (arrived)
             this.finishAutonomousWalk();
     }
@@ -266,7 +343,6 @@ class CompanionWindow {
         this.autoDestination = undefined;
         this.previousAutoStep = 0;
         this.autoPositionX = 0;
-        this.autoPositionY = 0;
         const direction = this.walkState.direction;
         this.emitWalkState('STOPPING', direction);
         this.autoStopTimer = setTimeout(() => {
@@ -291,7 +367,6 @@ class CompanionWindow {
         this.autoDestination = undefined;
         this.previousAutoStep = 0;
         this.autoPositionX = 0;
-        this.autoPositionY = 0;
         if (this.walkState.phase !== 'IDLE')
             this.emitWalkState('IDLE', null);
     }
@@ -303,37 +378,8 @@ class CompanionWindow {
         };
         this.onWalkState(this.getWalkState());
     }
-    /**
-     * Moving a layered transparent BrowserWindow with setBounds() asks Windows
-     * to recompute size and composition. Locomotion and dragging only need a
-     * position update, so retain the fixed dimensions and skip no-op requests.
-     */
-    setPositionIfChanged(x, y) {
-        if (!this.window || this.window.isDestroyed())
-            return;
-        const bounds = this.window.getBounds();
-        const nextX = Math.round(x);
-        const nextY = Math.round(y);
-        if (bounds.x === nextX && bounds.y === nextY)
-            return;
-        this.window.setPosition(nextX, nextY);
-    }
-    clampBounds(bounds) {
-        const centre = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
-        const area = electron_1.screen.getDisplayNearestPoint(centre).workArea;
-        const width = Math.min(bounds.width, area.width);
-        const height = Math.min(bounds.height, area.height);
-        return {
-            width,
-            height,
-            x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - width)),
-            y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - height)),
-        };
-    }
     persistBounds() {
-        if (this.window && !this.window.isDestroyed()) {
-            this.settings.update({ lastBounds: this.window.getBounds() });
-        }
+        this.settings.update({ lastAvatarPosition: { ...this.avatarPosition } });
     }
     schedulePersistBounds() {
         if (this.persistTimer)
@@ -343,10 +389,8 @@ class CompanionWindow {
             this.persistBounds();
         }, 220);
     }
-    ensureVisible() {
-        if (this.window && !this.window.isDestroyed()) {
-            this.window.setBounds(this.clampBounds(this.window.getBounds()));
-        }
+    ensureOverlayVisible() {
+        this.useDisplay(electron_1.screen.getDisplayNearestPoint(this.avatarPosition));
     }
 }
 exports.CompanionWindow = CompanionWindow;

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 export type AvatarKind = 'observer' | 'vrm';
 
 export interface AppSettings {
-  schemaVersion: 2;
+  schemaVersion: 3;
   avatarKind: AvatarKind;
   avatarPath?: string;
   clickThrough: boolean;
@@ -13,10 +13,11 @@ export interface AppSettings {
   avatarScale: number;
   startWithWindows: boolean;
   lastBounds?: { x: number; y: number; width: number; height: number };
+  lastAvatarPosition?: { x: number; y: number };
 }
 
 const defaults: AppSettings = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   avatarKind: 'observer',
   clickThrough: false,
   autonomousWalking: true,
@@ -35,14 +36,18 @@ export class SettingsStore {
   }
 
   get(): AppSettings {
-    return { ...this.value, lastBounds: this.value.lastBounds && { ...this.value.lastBounds } };
+    return {
+      ...this.value,
+      lastBounds: this.value.lastBounds && { ...this.value.lastBounds },
+      lastAvatarPosition: this.value.lastAvatarPosition && { ...this.value.lastAvatarPosition },
+    };
   }
 
   update(patch: Partial<AppSettings>): AppSettings {
     const next: AppSettings = {
       ...this.value,
       ...patch,
-      schemaVersion: 2,
+      schemaVersion: 3,
     };
 
     next.avatarScale = clamp(Number(next.avatarScale) || 1, 0.7, 1.35);
@@ -52,6 +57,7 @@ export class SettingsStore {
     next.avatarKind = next.avatarKind === 'vrm' && next.avatarPath ? 'vrm' : 'observer';
     if (next.avatarKind === 'observer') delete next.avatarPath;
     if (next.lastBounds && !isValidBounds(next.lastBounds)) delete next.lastBounds;
+    if (next.lastAvatarPosition && !isValidAvatarPosition(next.lastAvatarPosition)) delete next.lastAvatarPosition;
 
     this.value = next;
     this.write();
@@ -73,7 +79,8 @@ export class SettingsStore {
     // user selections persisted while that experiment was active. The model
     // files remain untouched, but the first Observer release deliberately
     // starts from the new bundled asset instead of silently reviving either.
-    const isLegacySettings = value.schemaVersion !== 2;
+    const persistedSchemaVersion = (value as { schemaVersion?: number }).schemaVersion;
+    const isLegacySettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3;
     return {
       ...defaults,
       avatarKind: !isLegacySettings && value.avatarKind === 'vrm' && typeof value.avatarPath === 'string' ? 'vrm' : 'observer',
@@ -83,7 +90,8 @@ export class SettingsStore {
       avatarScale: clamp(Number(value.avatarScale) || 1, 0.7, 1.35),
       startWithWindows: Boolean(value.startWithWindows),
       lastBounds: value.lastBounds && isValidBounds(value.lastBounds) ? value.lastBounds : undefined,
-      schemaVersion: 2,
+      lastAvatarPosition: value.lastAvatarPosition && isValidAvatarPosition(value.lastAvatarPosition) ? value.lastAvatarPosition : undefined,
+      schemaVersion: 3,
     };
   }
 
@@ -103,4 +111,8 @@ function isValidBounds(value: NonNullable<AppSettings['lastBounds']>): boolean {
   return [value.x, value.y, value.width, value.height].every(Number.isFinite)
     && value.width >= 220 && value.width <= 900
     && value.height >= 260 && value.height <= 1000;
+}
+
+function isValidAvatarPosition(value: NonNullable<AppSettings['lastAvatarPosition']>): boolean {
+  return Number.isFinite(value.x) && Number.isFinite(value.y);
 }

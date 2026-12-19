@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { AvatarStage, type AvatarAnimationCommand } from './avatar/AvatarStage';
 
 export default function App() {
@@ -11,6 +11,7 @@ export default function App() {
   const [animationCommand, setAnimationCommand] = useState<AvatarAnimationCommand | null>(null);
   const [avatarRevision, setAvatarRevision] = useState(0);
   const [walkState, setWalkState] = useState<WalkState>({ phase: 'IDLE', direction: null, sequence: 0 });
+  const [avatarPosition, setAvatarPosition] = useState<AvatarOverlayPosition>({ x: 180, y: 262 });
   const visualTest = useMemo(() => new URLSearchParams(window.location.search).get('visualTest'), []);
   const idleAnimationIds = useMemo(() => animations.filter((animation) => animation.category === 'idle').map((animation) => animation.id), [animations]);
   const animationIds = useMemo(() => animations.map((animation) => animation.id), [animations]);
@@ -23,6 +24,9 @@ export default function App() {
     frame: number | null;
   } | null>(null);
   const clearMessage = useRef<number | undefined>();
+  const quickActionsRef = useRef<HTMLDivElement>(null);
+  const settingsPopoverRef = useRef<HTMLElement>(null);
+  const animationPanelRef = useRef<HTMLElement>(null);
 
   const refreshSettings = useCallback(() => {
     void window.ylw.settings.get().then(setSettings);
@@ -54,7 +58,9 @@ export default function App() {
     const stopOpenSettings = window.ylw.onOpenSettings(() => setSettingsOpen(true));
     const stopOpenAnimationPanel = window.ylw.onOpenAnimationPanel(() => setAnimationPanelOpen(true));
     const stopWalkState = window.ylw.onWalkState(setWalkState);
+    const stopAvatarPosition = window.ylw.onAvatarPosition(setAvatarPosition);
     void window.ylw.window.getWalkState().then(setWalkState);
+    void window.ylw.window.getAvatarPosition().then(setAvatarPosition);
     return () => {
       stopSettings();
       stopAvatar();
@@ -62,23 +68,37 @@ export default function App() {
       stopOpenSettings();
       stopOpenAnimationPanel();
       stopWalkState();
+      stopAvatarPosition();
       window.clearTimeout(clearMessage.current);
     };
   }, [issueAnimation, refreshSettings, say, visualTest]);
 
   useEffect(() => {
-    window.ylw.window.setDragging(settingsOpen);
-    return () => window.ylw.window.setDragging(false);
-  }, [settingsOpen]);
+    window.ylw.window.setInteractionPaused(settingsOpen || animationPanelOpen);
+    return () => window.ylw.window.setInteractionPaused(false);
+  }, [animationPanelOpen, settingsOpen]);
 
   useEffect(() => {
-    if (!settings?.autonomousWalking || !animations.length || hovered || visualTest) return;
+    const frame = window.requestAnimationFrame(() => {
+      const regions = [quickActionsRef.current, settingsPopoverRef.current, animationPanelRef.current]
+        .filter((element): element is HTMLElement => Boolean(element))
+        .map((element) => {
+          const rect = element.getBoundingClientRect();
+          return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+        });
+      window.ylw.window.setInteractionRegions(regions);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [animationPanelOpen, avatarPosition, hovered, settingsOpen]);
+
+  useEffect(() => {
+    if (!settings?.autonomousWalking || !animations.length || hovered || visualTest || walkState.phase !== 'IDLE') return;
     const choices = ['moves/sit-down.vrma', 'reaction/thinking.vrma', 'reaction/nod-yes.vrma'];
     const timer = window.setTimeout(() => {
       issueAnimation('play', choices[Math.floor(Math.random() * choices.length)]);
     }, 48000 + Math.random() * 42000);
     return () => window.clearTimeout(timer);
-  }, [animations.length, hovered, issueAnimation, settings?.autonomousWalking, visualTest]);
+  }, [animations.length, hovered, issueAnimation, settings?.autonomousWalking, visualTest, walkState.phase]);
 
   useEffect(() => {
     if (visualTest !== 'stationary-walk' || !animations.length) return;
@@ -132,7 +152,7 @@ export default function App() {
     drag.current = null;
     if (active) flushDragMovement(active);
     window.ylw.window.setDragging(false);
-    if (active && !active.moved) {
+    if (active && !active.moved && walkState.phase === 'IDLE') {
       const gestures = ['reaction/clap.vrma', 'greetings/wave.vrma', 'reaction/nod-yes.vrma'];
       issueAnimation('play', gestures[Math.floor(Math.random() * gestures.length)]);
       say('Hi! ✦');
@@ -157,9 +177,14 @@ export default function App() {
   // Both bundled and user-imported selections resolve through the same explicit
   // VRM protocol. There is no automatic procedural/avatar-image fallback.
   const activeAvatarUrl = `ylw-avatar://active?avatar=${settings.avatarKind}&revision=${avatarRevision}`;
+  const overlayStyle = {
+    '--avatar-x': `${avatarPosition.x}px`,
+    '--avatar-y': `${avatarPosition.y}px`,
+  } as CSSProperties;
   return (
     <main
       className="companion"
+      style={overlayStyle}
       onPointerDown={pointerDown}
       onPointerMove={pointerMove}
       onPointerUp={pointerUp}
@@ -186,14 +211,14 @@ export default function App() {
         onAvatarError={avatarError}
       />
       {!settings.clickThrough && hovered && (
-        <div className="quick-actions" onPointerDown={(event) => event.stopPropagation()}>
+        <div className="quick-actions" ref={quickActionsRef} onPointerDown={(event) => event.stopPropagation()}>
           <button aria-label="Make YLW smaller" onClick={() => changeSize(-0.1)}>−</button>
           <button aria-label="Make YLW larger" onClick={() => changeSize(0.1)}>+</button>
           <button className="more" aria-label="Open YLW menu" onClick={() => window.ylw.window.showContextMenu()}>•••</button>
         </div>
       )}
       {settingsOpen && (
-        <section className="settings-popover" onPointerDown={(event) => event.stopPropagation()} aria-label="YLW settings">
+        <section className="settings-popover" ref={settingsPopoverRef} onPointerDown={(event) => event.stopPropagation()} aria-label="YLW settings">
           <div className="settings-heading"><span>YLW</span><button aria-label="Close settings" onClick={() => setSettingsOpen(false)}>×</button></div>
           <label><input type="checkbox" checked={settings.clickThrough} onChange={(event) => updateSettings({ clickThrough: event.target.checked })} /> Click-through mode</label>
           <label><input type="checkbox" checked={settings.autonomousWalking} onChange={(event) => updateSettings({ autonomousWalking: event.target.checked })} /> Autonomous behaviour</label>
@@ -208,7 +233,7 @@ export default function App() {
         </section>
       )}
       {animationPanelOpen && (
-        <section className="animation-popover" onPointerDown={(event) => event.stopPropagation()} aria-label="Animation test panel">
+        <section className="animation-popover" ref={animationPanelRef} onPointerDown={(event) => event.stopPropagation()} aria-label="Animation test panel">
           <div className="settings-heading"><span>Animation tests</span><button aria-label="Close animation tests" onClick={() => setAnimationPanelOpen(false)}>Ã—</button></div>
           <div className="animation-controls">
             <button onClick={() => issueAnimation('pause')}>Pause / resume</button>

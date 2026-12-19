@@ -5,7 +5,7 @@ const electron_1 = require("electron");
 const node_fs_1 = require("node:fs");
 const node_path_1 = require("node:path");
 const defaults = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     avatarKind: 'observer',
     clickThrough: false,
     autonomousWalking: true,
@@ -21,13 +21,17 @@ class SettingsStore {
         this.value = this.read();
     }
     get() {
-        return { ...this.value, lastBounds: this.value.lastBounds && { ...this.value.lastBounds } };
+        return {
+            ...this.value,
+            lastBounds: this.value.lastBounds && { ...this.value.lastBounds },
+            lastAvatarPosition: this.value.lastAvatarPosition && { ...this.value.lastAvatarPosition },
+        };
     }
     update(patch) {
         const next = {
             ...this.value,
             ...patch,
-            schemaVersion: 2,
+            schemaVersion: 3,
         };
         next.avatarScale = clamp(Number(next.avatarScale) || 1, 0.7, 1.35);
         next.clickThrough = Boolean(next.clickThrough);
@@ -38,6 +42,8 @@ class SettingsStore {
             delete next.avatarPath;
         if (next.lastBounds && !isValidBounds(next.lastBounds))
             delete next.lastBounds;
+        if (next.lastAvatarPosition && !isValidAvatarPosition(next.lastAvatarPosition))
+            delete next.lastAvatarPosition;
         this.value = next;
         this.write();
         return this.get();
@@ -58,7 +64,8 @@ class SettingsStore {
         // user selections persisted while that experiment was active. The model
         // files remain untouched, but the first Observer release deliberately
         // starts from the new bundled asset instead of silently reviving either.
-        const isLegacySettings = value.schemaVersion !== 2;
+        const persistedSchemaVersion = value.schemaVersion;
+        const isLegacySettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3;
         return {
             ...defaults,
             avatarKind: !isLegacySettings && value.avatarKind === 'vrm' && typeof value.avatarPath === 'string' ? 'vrm' : 'observer',
@@ -68,7 +75,8 @@ class SettingsStore {
             avatarScale: clamp(Number(value.avatarScale) || 1, 0.7, 1.35),
             startWithWindows: Boolean(value.startWithWindows),
             lastBounds: value.lastBounds && isValidBounds(value.lastBounds) ? value.lastBounds : undefined,
-            schemaVersion: 2,
+            lastAvatarPosition: value.lastAvatarPosition && isValidAvatarPosition(value.lastAvatarPosition) ? value.lastAvatarPosition : undefined,
+            schemaVersion: 3,
         };
     }
     write() {
@@ -86,4 +94,7 @@ function isValidBounds(value) {
     return [value.x, value.y, value.width, value.height].every(Number.isFinite)
         && value.width >= 220 && value.width <= 900
         && value.height >= 260 && value.height <= 1000;
+}
+function isValidAvatarPosition(value) {
+    return Number.isFinite(value.x) && Number.isFinite(value.y);
 }

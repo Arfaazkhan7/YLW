@@ -20,8 +20,11 @@ declare global {
       window: {
         moveBy: (x: number, y: number) => void;
         setDragging: (active: boolean) => void;
+        setInteractionPaused: (active: boolean) => void;
+        setInteractionRegions: (regions: YlwInteractionRegion[]) => void;
         testWalk: (direction: WalkDirection) => void;
-      getWalkState: () => Promise<WalkState>;
+        getWalkState: () => Promise<WalkState>;
+        getAvatarPosition: () => Promise<AvatarOverlayPosition>;
         showContextMenu: () => void;
         hide: () => void;
       };
@@ -31,11 +34,12 @@ declare global {
       onOpenSettings: (listener: () => void) => () => void;
       onOpenAnimationPanel: (listener: () => void) => () => void;
       onWalkState: (listener: (state: WalkState) => void) => () => void;
+      onAvatarPosition: (listener: (position: AvatarOverlayPosition) => void) => () => void;
     };
   }
 
   interface YlwSettings {
-    schemaVersion: 2;
+    schemaVersion: 3;
     avatarKind: 'observer' | 'vrm';
     avatarPath?: string;
     clickThrough: boolean;
@@ -43,6 +47,7 @@ declare global {
     avatarScale: number;
     startWithWindows: boolean;
     lastBounds?: { x: number; y: number; width: number; height: number };
+    lastAvatarPosition?: { x: number; y: number };
   }
 
   interface YlwAnimationAsset {
@@ -59,4 +64,7 @@ declare global {
     direction: WalkDirection | null;
     sequence: number;
   };
+
+  type AvatarOverlayPosition = { x: number; y: number };
+  type YlwInteractionRegion = { x: number; y: number; width: number; height: number };
 }

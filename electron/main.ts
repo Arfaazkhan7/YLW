@@ -94,10 +94,14 @@ app.whenReady().then(() => {
     return net.fetch(pathToFileURL(animation).toString());
   });
 
-  companion = new CompanionWindow(settings, (state) => {
-    if (isDevelopment) console.info(`[YLW] Autonomous walking state: ${state.phase} ${state.direction ?? ''} #${state.sequence}`);
-    companion?.get()?.webContents.send('companion:walk-state', state);
-  });
+  companion = new CompanionWindow(
+    settings,
+    (state) => {
+      if (isDevelopment) console.info(`[YLW] Autonomous walking state: ${state.phase} ${state.direction ?? ''} #${state.sequence}`);
+      companion?.get()?.webContents.send('companion:walk-state', state);
+    },
+    (position) => companion?.get()?.webContents.send('companion:avatar-position', position),
+  );
   const baseUrl = isDevelopment
     ? process.env.VITE_DEV_SERVER_URL!
     : pathToFileURL(join(__dirname, '..', 'dist-renderer', 'index.html')).toString();
@@ -135,6 +139,20 @@ app.whenReady().then(() => {
 
 function captureDevelopmentRenderer(window: BrowserWindow, url: string): void {
   if (!isDevelopment || process.env.YLW_CAPTURE !== '1') return;
+  if (process.env.YLW_CAPTURE_SEQUENCE === '1') {
+    [2000, 4000, 6000, 8000, 10000].forEach((delay, index) => {
+      setTimeout(() => {
+        void window.webContents.capturePage().then((image) => {
+          if (image.isEmpty()) throw new Error('The renderer frame capture returned an empty image.');
+          const output = join(app.getAppPath(), 'docs', 'diagnostics', `overlay-motion-${String(index + 1).padStart(2, '0')}.png`);
+          mkdirSync(join(app.getAppPath(), 'docs', 'diagnostics'), { recursive: true });
+          writeFileSync(output, image.toPNG());
+          console.info(`[YLW] Captured overlay motion frame: ${output}`);
+        }).catch((error: unknown) => console.error('[YLW] Overlay motion capture failed', error));
+      }, delay);
+    });
+    return;
+  }
   const canvasCapture = process.env.YLW_WALK_TEST === '1';
   const requestedName = process.env.YLW_CAPTURE_NAME;
   const name = requestedName && /^[a-z0-9-]+\.png$/i.test(requestedName)
@@ -173,7 +191,18 @@ function registerIpc(): void {
     }
   });
   ipcMain.on('window:drag-state', (_event, active: unknown) => {
-    companion.setAutonomousPaused(Boolean(active));
+    companion.setDragging(Boolean(active));
+  });
+  ipcMain.on('window:interaction-paused', (_event, active: unknown) => companion.setAutonomousPaused(Boolean(active)));
+  ipcMain.on('window:interaction-regions', (_event, input: unknown) => {
+    if (!Array.isArray(input)) return;
+    const regions = input
+      .filter((value): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value))
+      .map((value) => ({ x: value.x, y: value.y, width: value.width, height: value.height }))
+      .filter((value): value is { x: number; y: number; width: number; height: number } => (
+        [value.x, value.y, value.width, value.height].every((coordinate) => typeof coordinate === 'number' && Number.isFinite(coordinate))
+      ));
+    companion.setInteractionRegions(regions);
   });
   ipcMain.on('window:hide', () => companion.hide());
   ipcMain.on('window:show-context-menu', () => showContextMenu());
@@ -181,11 +210,13 @@ function registerIpc(): void {
     if (direction === 'LEFT' || direction === 'RIGHT') companion.testWalk(direction);
   });
   ipcMain.handle('window:get-walk-state', () => companion.getWalkState());
+  ipcMain.handle('window:get-avatar-position', () => companion.getAvatarOverlayPosition());
   ipcMain.handle('avatar:get-url', () => (activeAvatarPath() ? 'ylw-avatar://active' : null));
   ipcMain.handle('animations:list', () => animationRegistry.animations);
   ipcMain.on('avatar:ready', () => {
     const window = companion.get();
     if (window) window.webContents.send('companion:walk-state', companion.getWalkState());
+    if (window) window.webContents.send('companion:avatar-position', companion.getAvatarOverlayPosition());
     if (window && developmentUrl) captureDevelopmentRenderer(window, developmentUrl);
     if (visualTest === 'idle-window-move' || visualTest === 'drag') {
       setTimeout(() => companion.runVisualMovementTest(visualTest), 500);
