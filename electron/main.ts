@@ -16,6 +16,10 @@ import { pathToFileURL } from 'node:url';
 import { createAnimationRegistry, inspectVrm, type AnimationRegistry } from './animation-registry';
 import { CloudBrain as AiBrain, AiBrainError } from './ai/cloud-brain';
 import { AiSecretStore } from './ai/secret-store';
+import { LocalIntentRouter } from './local/intent-router';
+import { SecurityEngine } from './local/security-engine';
+import { RestrictedFilesystemPolicy } from './local/filesystem-policy';
+import { isTrustedIpcSender } from './local/ipc-guard';
 import { SettingsStore } from './settings';
 import { CompanionWindow } from './window-manager';
 
@@ -27,6 +31,9 @@ let developmentUrl: string | undefined;
 let animationRegistry: AnimationRegistry;
 let aiBrain: AiBrain;
 let aiSecrets: AiSecretStore;
+let localRouter: LocalIntentRouter;
+let securityEngine: SecurityEngine;
+let filesystemPolicy: RestrictedFilesystemPolicy;
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
@@ -70,6 +77,9 @@ app.whenReady().then(() => {
   settings = new SettingsStore();
   aiSecrets = new AiSecretStore();
   aiBrain = new AiBrain(settings, aiSecrets);
+  localRouter = new LocalIntentRouter();
+  securityEngine = new SecurityEngine();
+  filesystemPolicy = new RestrictedFilesystemPolicy();
   animationRegistry = createAnimationRegistry(bundledAnimationRoot());
   const observer = bundledAvatarPath();
   try {
@@ -194,8 +204,9 @@ app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', () => globalShortcut.unregisterAll());
 
 function registerIpc(): void {
-  ipcMain.handle('settings:get', () => settings.get());
-  ipcMain.handle('settings:update', (_event, input: unknown) => {
+  ipcMain.handle('settings:get', (event) => { assertTrustedSender(event); return settings.get(); });
+  ipcMain.handle('settings:update', (event, input: unknown) => {
+    assertTrustedSender(event);
     const patch = validateSettingsPatch(input);
     return updateSettings(patch);
   });
@@ -228,21 +239,27 @@ function registerIpc(): void {
   ipcMain.handle('window:get-avatar-position', () => companion.getAvatarOverlayPosition());
   ipcMain.handle('avatar:get-url', () => (activeAvatarPath() ? 'ylw-avatar://active' : null));
   ipcMain.handle('animations:list', () => animationRegistry.animations);
-  ipcMain.handle('ai:get-status', () => aiBrain.getStatus());
-  ipcMain.handle('ai:test-connection', () => aiBrain.testConnection());
-  ipcMain.handle('ai:test-gemini-backup', () => aiBrain.testGeminiBackup());
-  ipcMain.handle('ai:set-gemini-key', (_event, value: unknown) => aiSecrets.setGeminiKey(value));
-  ipcMain.handle('ai:clear-history', () => {
+  ipcMain.handle('ai:get-status', (event) => { assertTrustedSender(event); return aiBrain.getStatus(); });
+  ipcMain.handle('ai:test-connection', (event) => { assertTrustedSender(event); return aiBrain.testConnection(); });
+  ipcMain.handle('ai:test-gemini-backup', (event) => { assertTrustedSender(event); return aiBrain.testGeminiBackup(); });
+  ipcMain.handle('ai:set-gemini-key', (event, value: unknown) => { assertTrustedSender(event); return aiSecrets.setGeminiKey(value); });
+  ipcMain.handle('ai:clear-history', (event) => {
+    assertTrustedSender(event);
     aiBrain.clearConversationHistory();
     return { ok: true };
   });
-  ipcMain.handle('ai:clear-memory', () => {
+  ipcMain.handle('ai:clear-memory', (event) => {
+    assertTrustedSender(event);
     aiBrain.clearLongTermMemory();
     return { ok: true };
   });
-  ipcMain.on('ai:cancel', (_event, id: unknown) => { aiBrain.cancel(id); });
+  ipcMain.on('ai:cancel', (event, id: unknown) => { if (isTrustedSender(event)) aiBrain.cancel(id); });
   ipcMain.handle('ai:chat', async (event, input: unknown) => {
+    assertTrustedSender(event);
     try {
+      const value = input as { id?: unknown; text?: unknown } | null;
+      const localIntent = localRouter.route(value?.text);
+      if (!localIntent.cloudAllowed) return localIntentResponse(value?.id, localIntent);
       return await aiBrain.chat(input, (delta) => {
         if (!event.sender.isDestroyed()) event.sender.send('ai:stream', { id: (input as { id?: unknown })?.id, delta });
       });
@@ -250,6 +267,33 @@ function registerIpc(): void {
       const message = error instanceof AiBrainError ? error.message : 'YLW could not complete that reply.';
       throw new Error(message);
     }
+  });
+  ipcMain.handle('local:route', (event, text: unknown) => { assertTrustedSender(event); return localRouter.route(text); });
+  ipcMain.handle('local:tools', (event) => { assertTrustedSender(event); return securityEngine.tools.list().map(({ validateInput, validateResult, ...tool }) => tool); });
+  ipcMain.handle('local:mock-tool', (event, id: unknown, input: unknown) => {
+    assertTrustedSender(event);
+    const settingsValue = settings.get();
+    if (typeof id === 'string' && id.startsWith('file.') && input && typeof input === 'object' && typeof (input as { path?: unknown }).path === 'string') {
+      const pathDecision = filesystemPolicy.evaluate((input as { path: string }).path, settingsValue.allowedDirectories, id === 'file.delete' ? 'delete' : id === 'file.search' ? 'search' : 'read');
+      if (!pathDecision.allowed) return { decision: { allowed: false, requiresConfirmation: false, reason: pathDecision.reason, risk: 'blocked' } };
+    }
+    const result = securityEngine.runMock(id, input, settingsValue);
+    return result;
+  });
+  ipcMain.handle('local:activity', (event) => { assertTrustedSender(event); return settings.get().localActivityHistoryEnabled ? securityEngine.getActivity() : []; });
+  ipcMain.handle('local:emergency-stop', (event) => { assertTrustedSender(event); securityEngine.emergencyStop(); return { ok: true }; });
+  ipcMain.handle('local:clear-emergency-stop', (event) => { assertTrustedSender(event); securityEngine.clearEmergencyStop(); return { ok: true }; });
+  ipcMain.handle('privacy:choose-directory', async (event) => {
+    assertTrustedSender(event);
+    const owner = companion.get();
+    const options = { title: 'Allow a folder for future YLW file tools', properties: ['openDirectory'] as Array<'openDirectory'> };
+    const result = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
+    return result.canceled ? null : result.filePaths[0] ?? null;
+  });
+  ipcMain.handle('local:check-path', (event, path: unknown, operation: unknown) => {
+    assertTrustedSender(event);
+    const allowedOperation = operation === 'search' || operation === 'read' || operation === 'create' || operation === 'copy' || operation === 'delete' ? operation : 'read';
+    return filesystemPolicy.evaluate(path, settings.get().allowedDirectories, allowedOperation);
   });
   ipcMain.on('avatar:ready', () => {
     const window = companion.get();
@@ -263,12 +307,13 @@ function registerIpc(): void {
   ipcMain.on('avatar:turn-complete', (_event, sequence: unknown) => {
     if (typeof sequence === 'number' && Number.isInteger(sequence)) companion.confirmTurn(sequence);
   });
-  ipcMain.handle('avatar:restore-original', () => {
+  ipcMain.handle('avatar:restore-original', (event) => {
+    assertTrustedSender(event);
     updateSettings({ avatarKind: 'observer', avatarPath: undefined });
     companion.get()?.webContents.send('avatar:changed');
     return { ok: true };
   });
-  ipcMain.handle('avatar:import', async () => importAvatar());
+  ipcMain.handle('avatar:import', async (event) => { assertTrustedSender(event); return importAvatar(); });
 }
 
 function validateSettingsPatch(input: unknown): Record<string, unknown> {
@@ -285,9 +330,34 @@ function validateSettingsPatch(input: unknown): Record<string, unknown> {
   if (value.personality === 'friendly' || value.personality === 'playful' || value.personality === 'focused') patch.personality = value.personality;
   if (typeof value.conversationHistoryEnabled === 'boolean') patch.conversationHistoryEnabled = value.conversationHistoryEnabled;
   if (typeof value.longTermMemoryEnabled === 'boolean') patch.longTermMemoryEnabled = value.longTermMemoryEnabled;
+  if (typeof value.fileAccessEnabled === 'boolean') patch.fileAccessEnabled = value.fileAccessEnabled;
+  if (typeof value.browserAutomationEnabled === 'boolean') patch.browserAutomationEnabled = value.browserAutomationEnabled;
+  if (typeof value.applicationControlEnabled === 'boolean') patch.applicationControlEnabled = value.applicationControlEnabled;
+  if (typeof value.screenCaptureEnabled === 'boolean') patch.screenCaptureEnabled = value.screenCaptureEnabled;
+  if (typeof value.microphoneAccessEnabled === 'boolean') patch.microphoneAccessEnabled = value.microphoneAccessEnabled;
+  if (Array.isArray(value.allowedDirectories) && value.allowedDirectories.every((entry) => typeof entry === 'string')) patch.allowedDirectories = value.allowedDirectories.slice(0, 12);
+  if (typeof value.localActivityHistoryEnabled === 'boolean') patch.localActivityHistoryEnabled = value.localActivityHistoryEnabled;
+  if (value.confirmationPreference === 'always' || value.confirmationPreference === 'summary') patch.confirmationPreference = value.confirmationPreference;
   if (typeof value.avatarScale === 'number' && Number.isFinite(value.avatarScale)) patch.avatarScale = value.avatarScale;
   if (typeof value.startWithWindows === 'boolean') patch.startWithWindows = value.startWithWindows;
   return patch;
+}
+
+function isTrustedSender(event: { sender: { id: number } }): boolean {
+  const owner = companion?.get();
+  return Boolean(owner && !owner.isDestroyed() && isTrustedIpcSender(event.sender.id, owner.webContents.id));
+}
+
+function assertTrustedSender(event: { sender: { id: number } }): void {
+  if (!isTrustedSender(event)) throw new Error('Untrusted IPC sender.');
+}
+
+function localIntentResponse(id: unknown, intent: { kind: string; clarification?: string }): { id: string; reply: string; emotion: 'curious'; intent: 'desktop-task' | 'browser-task' | 'reminder' | 'unsupported'; toolRequest?: { kind: 'desktop-task' | 'browser-task' | 'reminder'; summary: string; executable: false } } {
+  const safeId = typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id) ? id : 'local-task';
+  if (intent.kind === 'browser-operation') return { id: safeId, reply: 'I recognized a browser task. Local execution is not available yet, so nothing was opened.', emotion: 'curious', intent: 'browser-task', toolRequest: { kind: 'browser-task', summary: 'Local browser task recognized.', executable: false } };
+  if (intent.kind === 'reminder') return { id: safeId, reply: 'I recognized a reminder request. The Local Task Engine is not enabled yet, so no reminder was created.', emotion: 'curious', intent: 'reminder', toolRequest: { kind: 'reminder', summary: 'Reminder request recognized.', executable: false } };
+  if (intent.kind === 'ambiguous-task') return { id: safeId, reply: intent.clarification ?? 'Please clarify the local task. I will not send it to a cloud provider.', emotion: 'curious', intent: 'unsupported' };
+  return { id: safeId, reply: 'I recognized a local task. It stays on this device and was not sent to cloud AI. Phase 2 only plans and validates tasks; nothing was executed.', emotion: 'curious', intent: 'desktop-task', toolRequest: { kind: 'desktop-task', summary: 'Local task recognized.', executable: false } };
 }
 
 function activeAvatarPath(): string | undefined {

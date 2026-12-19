@@ -125,6 +125,28 @@ button { font: inherit; }
 .ai-settings-actions button { flex: 1; }
 .ai-settings-popover p { margin: 8px 0 0; color: #86675f; font-size: 10px; line-height: 1.3; }
 
+.privacy-dashboard {
+  position: absolute; z-index: 7;
+  top: clamp(8px, calc(var(--avatar-y) - 390px), calc(100% - 375px));
+  left: clamp(142px, var(--avatar-x), calc(100% - 142px));
+  width: 284px; max-height: min(430px, calc(100% - 16px)); overflow-y: auto;
+  transform: translateX(-50%); padding: 10px; color: #50352f;
+  background: rgba(255, 251, 248, .98); border: 1px solid rgba(99, 56, 47, .17);
+  border-radius: 13px; box-shadow: 0 9px 22px rgba(61, 35, 28, .2); font-size: 11px;
+}
+.privacy-dashboard label { display: block; margin: 7px 0; }
+.privacy-dashboard input { accent-color: #d98777; }
+.privacy-note { margin: 0 0 7px; color: #86675f; font-size: 10px; line-height: 1.3; }
+.allowed-directories, .activity-list { display: grid; gap: 4px; margin-top: 9px; }
+.allowed-directories > div { display: flex; align-items: center; gap: 4px; }
+.allowed-directories span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #76554d; }
+.allowed-directories em { color: #86675f; font-size: 10px; }
+.allowed-directories button, .privacy-actions button { padding: 5px 7px; color: #5d3b34; background: #f9e9e3; border: 0; border-radius: 7px; cursor: pointer; font-size: 10px; }
+.privacy-actions { display: flex; gap: 5px; margin-top: 9px; }
+.privacy-actions button { flex: 1; }
+.privacy-actions .emergency-stop { background: #f0cfc7; color: #6a2922; font-weight: 700; }
+.activity-list span { color: #86675f; font-size: 10px; }
+
 .animation-popover {
   position: absolute;
   z-index: 6;

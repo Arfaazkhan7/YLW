@@ -32,6 +32,8 @@ export default function App() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [privacyDashboardOpen, setPrivacyDashboardOpen] = useState(false);
+  const [localActivity, setLocalActivity] = useState<YlwActivityRecord[]>([]);
   const [aiStatus, setAiStatus] = useState<YlwAiStatus | null>(null);
   const [aiNotice, setAiNotice] = useState('');
   const [geminiKey, setGeminiKey] = useState('');
@@ -56,6 +58,7 @@ export default function App() {
   const animationPanelRef = useRef<HTMLElement>(null);
   const chatComposerRef = useRef<HTMLElement>(null);
   const aiSettingsRef = useRef<HTMLElement>(null);
+  const privacyDashboardRef = useRef<HTMLElement>(null);
   const palmChatRef = useRef<HTMLButtonElement>(null);
   const palmOptionsRef = useRef<HTMLButtonElement>(null);
   const lastPalmPositions = useRef<PalmScreenPositions | null>(null);
@@ -175,9 +178,9 @@ export default function App() {
   }, [issueAnimation, queueAvatarPositionForUi, queueWalkStateForUi, refreshAiStatus, refreshSettings, say, visualTest]);
 
   useEffect(() => {
-    window.ylw.window.setInteractionPaused(settingsOpen || animationPanelOpen || chatOpen || palmMenuOpen || aiSettingsOpen);
+    window.ylw.window.setInteractionPaused(settingsOpen || animationPanelOpen || chatOpen || palmMenuOpen || aiSettingsOpen || privacyDashboardOpen);
     return () => window.ylw.window.setInteractionPaused(false);
-  }, [aiSettingsOpen, animationPanelOpen, chatOpen, palmMenuOpen, settingsOpen]);
+  }, [aiSettingsOpen, animationPanelOpen, chatOpen, palmMenuOpen, privacyDashboardOpen, settingsOpen]);
 
   useEffect(() => {
     window.ylw.window.captureOutsideClicks(palmMenuOpen);
@@ -192,6 +195,7 @@ export default function App() {
       setSettingsOpen(false);
       setAnimationPanelOpen(false);
       setAiSettingsOpen(false);
+      setPrivacyDashboardOpen(false);
       setDragEnabled(false);
     };
     window.addEventListener('blur', dismissTransientUi);
@@ -200,7 +204,7 @@ export default function App() {
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
-      const regions = [settingsPopoverRef.current, animationPanelRef.current, chatComposerRef.current, aiSettingsRef.current, palmChatRef.current, palmOptionsRef.current]
+      const regions = [settingsPopoverRef.current, animationPanelRef.current, chatComposerRef.current, aiSettingsRef.current, privacyDashboardRef.current, palmChatRef.current, palmOptionsRef.current]
         .filter((element): element is HTMLElement => Boolean(element))
         .map((element) => {
           const rect = element.getBoundingClientRect();
@@ -209,7 +213,7 @@ export default function App() {
       window.ylw.window.setInteractionRegions(regions);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [aiSettingsOpen, animationPanelOpen, avatarPosition, chatOpen, palmMenuOpen, palmPositions, settingsOpen]);
+  }, [aiSettingsOpen, animationPanelOpen, avatarPosition, chatOpen, palmMenuOpen, palmPositions, privacyDashboardOpen, settingsOpen]);
 
   // The companion always stays at its current desktop position. This routine
   // uses only downloaded VRMA clips: idle, held crossed arms, then sit-down.
@@ -219,6 +223,7 @@ export default function App() {
       || !animations.length
       || settingsOpen
       || aiSettingsOpen
+      || privacyDashboardOpen
       || animationPanelOpen
       || chatOpen
       || palmMenuOpen
@@ -239,7 +244,7 @@ export default function App() {
       : step.holdMs;
     const timer = window.setTimeout(() => setRoutineStep(step.next), holdMs);
     return () => window.clearTimeout(timer);
-  }, [aiSettingsOpen, animationDurationMs, animationPanelOpen, animations.length, chatOpen, issueAnimation, palmMenuOpen, routinePauseUntil, routineStep, settings?.autonomousWalking, settings?.mouseFollow, settingsOpen, visualTest, walkState.phase]);
+  }, [aiSettingsOpen, animationDurationMs, animationPanelOpen, animations.length, chatOpen, issueAnimation, palmMenuOpen, privacyDashboardOpen, routinePauseUntil, routineStep, settings?.autonomousWalking, settings?.mouseFollow, settingsOpen, visualTest, walkState.phase]);
 
   useEffect(() => {
     if (visualTest !== 'stationary-walk' || !animations.length) return;
@@ -352,7 +357,7 @@ export default function App() {
     setDragEnabled(false);
   };
 
-  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'avatarScale' | 'startWithWindows'>>) => {
+  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'avatarScale' | 'startWithWindows'>>) => {
     void window.ylw.settings.update(patch).then(setSettings);
   };
   const sendChat = () => {
@@ -407,6 +412,24 @@ export default function App() {
   const testGeminiBackup = () => {
     setAiNotice('Testing Gemini backup…');
     void window.ylw.ai.testGeminiBackup().then((result) => setAiNotice(result.message)).catch(() => setAiNotice('Gemini backup test failed.'));
+  };
+  const openPrivacyDashboard = () => {
+    setSettingsOpen(false);
+    setAiSettingsOpen(false);
+    void window.ylw.local.activity().then(setLocalActivity);
+    setPrivacyDashboardOpen(true);
+  };
+  const addAllowedDirectory = () => {
+    void window.ylw.privacy.chooseDirectory().then((directory) => {
+      if (!directory || !settings) return;
+      updateSettings({ allowedDirectories: [...settings.allowedDirectories, directory] });
+    });
+  };
+  const emergencyStop = () => {
+    void window.ylw.local.emergencyStop().then(() => {
+      void window.ylw.local.activity().then(setLocalActivity);
+      say('Emergency stop is active. No local tasks can run.');
+    });
   };
   const previewAnimation = (animation: YlwAnimationAsset) => {
     const duration = animationDurationMs(animation.id, 3);
@@ -524,6 +547,7 @@ export default function App() {
             <button onClick={() => { setSettingsOpen(false); setChatOpen(false); setDragEnabled(true); say('Drag YLW to a new spot.'); }}>Drag YLW</button>
             <button className="hide-button" onClick={() => { window.ylw.window.setDragging(false); window.ylw.window.hide(); setSettingsOpen(false); }}>Hide YLW</button>
             <button onClick={() => { setSettingsOpen(false); setAiSettingsOpen(true); refreshAiStatus(); }}>AI settings</button>
+            <button onClick={openPrivacyDashboard}>Privacy & safety</button>
           </div>
           <p><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Y</kbd> restores clicks, or hides/shows YLW.</p>
         </section>
@@ -548,6 +572,22 @@ export default function App() {
           <div className="ai-settings-actions"><button onClick={testAiConnection}>Test connection</button><button onClick={() => { void window.ylw.ai.clearHistory(); setChatMessages([]); setAiNotice('Conversation context cleared.'); }}>Clear chat</button></div>
           <div className="ai-settings-actions"><button onClick={testGeminiBackup}>Test Gemini backup</button><button onClick={() => { void window.ylw.ai.clearMemory(); setAiNotice('Local long-term memory cleared.'); }}>Clear local memory</button></div>
           <p>{aiNotice || 'Cloud chats are sent to Vireonix. Its free service may retain submitted conversations and use chat traces for improvement. Local memory never leaves this PC; sensitive or local data is blocked.'}</p>
+        </section>
+      )}
+      {privacyDashboardOpen && (
+        <section className="privacy-dashboard" ref={privacyDashboardRef} onPointerDown={stopPanelPointer} onPointerMove={stopPanelPointer} onPointerUp={stopPanelPointer} aria-label="YLW privacy and safety dashboard">
+          <div className="settings-heading"><span>Privacy & safety</span><button aria-label="Close privacy dashboard" onClick={() => setPrivacyDashboardOpen(false)}>×</button></div>
+          <p className="privacy-note">All local task capabilities are off by default. Phase 2 validates mock tools only; it cannot execute desktop actions.</p>
+          <label><input type="checkbox" checked={settings.fileAccessEnabled} onChange={(event) => updateSettings({ fileAccessEnabled: event.target.checked })} /> File access (approved folders only)</label>
+          <label><input type="checkbox" checked={settings.browserAutomationEnabled} onChange={(event) => updateSettings({ browserAutomationEnabled: event.target.checked })} /> Browser automation</label>
+          <label><input type="checkbox" checked={settings.applicationControlEnabled} onChange={(event) => updateSettings({ applicationControlEnabled: event.target.checked })} /> Application & system control</label>
+          <label><input type="checkbox" checked={settings.screenCaptureEnabled} onChange={(event) => updateSettings({ screenCaptureEnabled: event.target.checked })} /> Screen capture (not implemented)</label>
+          <label><input type="checkbox" checked={settings.microphoneAccessEnabled} onChange={(event) => updateSettings({ microphoneAccessEnabled: event.target.checked })} /> Microphone access (not implemented)</label>
+          <label><input type="checkbox" checked={settings.localActivityHistoryEnabled} onChange={(event) => updateSettings({ localActivityHistoryEnabled: event.target.checked })} /> Keep redacted local activity history</label>
+          <label>Confirmation preference <select value={settings.confirmationPreference} onChange={(event) => updateSettings({ confirmationPreference: event.target.value as YlwSettings['confirmationPreference'] })}><option value="always">Confirm every protected action</option><option value="summary">Show a task summary before confirmation</option></select></label>
+          <div className="allowed-directories"><strong>Approved directories</strong>{settings.allowedDirectories.length ? settings.allowedDirectories.map((directory, index) => <div key={directory}><span>{directory}</span><button onClick={() => updateSettings({ allowedDirectories: settings.allowedDirectories.filter((_, current) => current !== index) })}>Remove</button></div>) : <em>None selected</em>}<button onClick={addAllowedDirectory}>Add directory</button></div>
+          <div className="privacy-actions"><button className="emergency-stop" onClick={emergencyStop}>Emergency stop</button><button onClick={() => { void window.ylw.local.clearEmergencyStop(); say('Emergency stop cleared.'); }}>Clear stop</button></div>
+          <div className="activity-list"><strong>Local activity (redacted)</strong>{localActivity.slice(-4).reverse().map((entry) => <span key={`${entry.timestamp}-${entry.action}`}>{entry.action}: {entry.decision}</span>)}</div>
         </section>
       )}
       {animationPanelOpen && (

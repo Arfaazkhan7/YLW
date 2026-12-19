@@ -76,6 +76,15 @@ class CompanionWindow {
         this.window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
         this.window.setIgnoreMouseEvents(true, { forward: true });
         this.window.removeMenu();
+        // The companion is a local renderer only. Never allow a chat message,
+        // model output, or external page to turn this privileged window into a
+        // browser surface.
+        this.window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        this.window.webContents.on('will-navigate', (event, navigationUrl) => {
+            if (navigationUrl !== url)
+                event.preventDefault();
+        });
+        this.window.webContents.on('will-attach-webview', (event) => event.preventDefault());
         this.window.loadURL(url);
         this.window.on('closed', () => {
             this.stopAutonomousWalking();

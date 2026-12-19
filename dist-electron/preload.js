@@ -31,6 +31,18 @@ const api = {
             return () => electron_1.ipcRenderer.removeListener('ai:stream', callback);
         },
     },
+    local: {
+        route: (text) => electron_1.ipcRenderer.invoke('local:route', text),
+        tools: () => electron_1.ipcRenderer.invoke('local:tools'),
+        mockTool: (id, input) => electron_1.ipcRenderer.invoke('local:mock-tool', id, input),
+        activity: () => electron_1.ipcRenderer.invoke('local:activity'),
+        emergencyStop: () => electron_1.ipcRenderer.invoke('local:emergency-stop'),
+        clearEmergencyStop: () => electron_1.ipcRenderer.invoke('local:clear-emergency-stop'),
+        checkPath: (path, operation) => electron_1.ipcRenderer.invoke('local:check-path', path, operation),
+    },
+    privacy: {
+        chooseDirectory: () => electron_1.ipcRenderer.invoke('privacy:choose-directory'),
+    },
     window: {
         moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),
         setDragging: (active) => electron_1.ipcRenderer.send('window:drag-state', active),

@@ -7,6 +7,10 @@ const node_url_1 = require("node:url");
 const animation_registry_1 = require("./animation-registry");
 const cloud_brain_1 = require("./ai/cloud-brain");
 const secret_store_1 = require("./ai/secret-store");
+const intent_router_1 = require("./local/intent-router");
+const security_engine_1 = require("./local/security-engine");
+const filesystem_policy_1 = require("./local/filesystem-policy");
+const ipc_guard_1 = require("./local/ipc-guard");
 const settings_1 = require("./settings");
 const window_manager_1 = require("./window-manager");
 let settings;
@@ -17,6 +21,9 @@ let developmentUrl;
 let animationRegistry;
 let aiBrain;
 let aiSecrets;
+let localRouter;
+let securityEngine;
+let filesystemPolicy;
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
 // Three.js loads the VRM with fetch/XHR, so this scheme must be declared before
@@ -55,6 +62,9 @@ electron_1.app.whenReady().then(() => {
     settings = new settings_1.SettingsStore();
     aiSecrets = new secret_store_1.AiSecretStore();
     aiBrain = new cloud_brain_1.CloudBrain(settings, aiSecrets);
+    localRouter = new intent_router_1.LocalIntentRouter();
+    securityEngine = new security_engine_1.SecurityEngine();
+    filesystemPolicy = new filesystem_policy_1.RestrictedFilesystemPolicy();
     animationRegistry = (0, animation_registry_1.createAnimationRegistry)(bundledAnimationRoot());
     const observer = bundledAvatarPath();
     try {
@@ -187,8 +197,9 @@ function captureDevelopmentRenderer(window, url) {
 electron_1.app.on('before-quit', () => { quitting = true; });
 electron_1.app.on('will-quit', () => electron_1.globalShortcut.unregisterAll());
 function registerIpc() {
-    electron_1.ipcMain.handle('settings:get', () => settings.get());
-    electron_1.ipcMain.handle('settings:update', (_event, input) => {
+    electron_1.ipcMain.handle('settings:get', (event) => { assertTrustedSender(event); return settings.get(); });
+    electron_1.ipcMain.handle('settings:update', (event, input) => {
+        assertTrustedSender(event);
         const patch = validateSettingsPatch(input);
         return updateSettings(patch);
     });
@@ -221,21 +232,29 @@ function registerIpc() {
     electron_1.ipcMain.handle('window:get-avatar-position', () => companion.getAvatarOverlayPosition());
     electron_1.ipcMain.handle('avatar:get-url', () => (activeAvatarPath() ? 'ylw-avatar://active' : null));
     electron_1.ipcMain.handle('animations:list', () => animationRegistry.animations);
-    electron_1.ipcMain.handle('ai:get-status', () => aiBrain.getStatus());
-    electron_1.ipcMain.handle('ai:test-connection', () => aiBrain.testConnection());
-    electron_1.ipcMain.handle('ai:test-gemini-backup', () => aiBrain.testGeminiBackup());
-    electron_1.ipcMain.handle('ai:set-gemini-key', (_event, value) => aiSecrets.setGeminiKey(value));
-    electron_1.ipcMain.handle('ai:clear-history', () => {
+    electron_1.ipcMain.handle('ai:get-status', (event) => { assertTrustedSender(event); return aiBrain.getStatus(); });
+    electron_1.ipcMain.handle('ai:test-connection', (event) => { assertTrustedSender(event); return aiBrain.testConnection(); });
+    electron_1.ipcMain.handle('ai:test-gemini-backup', (event) => { assertTrustedSender(event); return aiBrain.testGeminiBackup(); });
+    electron_1.ipcMain.handle('ai:set-gemini-key', (event, value) => { assertTrustedSender(event); return aiSecrets.setGeminiKey(value); });
+    electron_1.ipcMain.handle('ai:clear-history', (event) => {
+        assertTrustedSender(event);
         aiBrain.clearConversationHistory();
         return { ok: true };
     });
-    electron_1.ipcMain.handle('ai:clear-memory', () => {
+    electron_1.ipcMain.handle('ai:clear-memory', (event) => {
+        assertTrustedSender(event);
         aiBrain.clearLongTermMemory();
         return { ok: true };
     });
-    electron_1.ipcMain.on('ai:cancel', (_event, id) => { aiBrain.cancel(id); });
+    electron_1.ipcMain.on('ai:cancel', (event, id) => { if (isTrustedSender(event))
+        aiBrain.cancel(id); });
     electron_1.ipcMain.handle('ai:chat', async (event, input) => {
+        assertTrustedSender(event);
         try {
+            const value = input;
+            const localIntent = localRouter.route(value?.text);
+            if (!localIntent.cloudAllowed)
+                return localIntentResponse(value?.id, localIntent);
             return await aiBrain.chat(input, (delta) => {
                 if (!event.sender.isDestroyed())
                     event.sender.send('ai:stream', { id: input?.id, delta });
@@ -245,6 +264,34 @@ function registerIpc() {
             const message = error instanceof cloud_brain_1.AiBrainError ? error.message : 'YLW could not complete that reply.';
             throw new Error(message);
         }
+    });
+    electron_1.ipcMain.handle('local:route', (event, text) => { assertTrustedSender(event); return localRouter.route(text); });
+    electron_1.ipcMain.handle('local:tools', (event) => { assertTrustedSender(event); return securityEngine.tools.list().map(({ validateInput, validateResult, ...tool }) => tool); });
+    electron_1.ipcMain.handle('local:mock-tool', (event, id, input) => {
+        assertTrustedSender(event);
+        const settingsValue = settings.get();
+        if (typeof id === 'string' && id.startsWith('file.') && input && typeof input === 'object' && typeof input.path === 'string') {
+            const pathDecision = filesystemPolicy.evaluate(input.path, settingsValue.allowedDirectories, id === 'file.delete' ? 'delete' : id === 'file.search' ? 'search' : 'read');
+            if (!pathDecision.allowed)
+                return { decision: { allowed: false, requiresConfirmation: false, reason: pathDecision.reason, risk: 'blocked' } };
+        }
+        const result = securityEngine.runMock(id, input, settingsValue);
+        return result;
+    });
+    electron_1.ipcMain.handle('local:activity', (event) => { assertTrustedSender(event); return settings.get().localActivityHistoryEnabled ? securityEngine.getActivity() : []; });
+    electron_1.ipcMain.handle('local:emergency-stop', (event) => { assertTrustedSender(event); securityEngine.emergencyStop(); return { ok: true }; });
+    electron_1.ipcMain.handle('local:clear-emergency-stop', (event) => { assertTrustedSender(event); securityEngine.clearEmergencyStop(); return { ok: true }; });
+    electron_1.ipcMain.handle('privacy:choose-directory', async (event) => {
+        assertTrustedSender(event);
+        const owner = companion.get();
+        const options = { title: 'Allow a folder for future YLW file tools', properties: ['openDirectory'] };
+        const result = owner ? await electron_1.dialog.showOpenDialog(owner, options) : await electron_1.dialog.showOpenDialog(options);
+        return result.canceled ? null : result.filePaths[0] ?? null;
+    });
+    electron_1.ipcMain.handle('local:check-path', (event, path, operation) => {
+        assertTrustedSender(event);
+        const allowedOperation = operation === 'search' || operation === 'read' || operation === 'create' || operation === 'copy' || operation === 'delete' ? operation : 'read';
+        return filesystemPolicy.evaluate(path, settings.get().allowedDirectories, allowedOperation);
     });
     electron_1.ipcMain.on('avatar:ready', () => {
         const window = companion.get();
@@ -262,12 +309,13 @@ function registerIpc() {
         if (typeof sequence === 'number' && Number.isInteger(sequence))
             companion.confirmTurn(sequence);
     });
-    electron_1.ipcMain.handle('avatar:restore-original', () => {
+    electron_1.ipcMain.handle('avatar:restore-original', (event) => {
+        assertTrustedSender(event);
         updateSettings({ avatarKind: 'observer', avatarPath: undefined });
         companion.get()?.webContents.send('avatar:changed');
         return { ok: true };
     });
-    electron_1.ipcMain.handle('avatar:import', async () => importAvatar());
+    electron_1.ipcMain.handle('avatar:import', async (event) => { assertTrustedSender(event); return importAvatar(); });
 }
 function validateSettingsPatch(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input))
@@ -294,11 +342,45 @@ function validateSettingsPatch(input) {
         patch.conversationHistoryEnabled = value.conversationHistoryEnabled;
     if (typeof value.longTermMemoryEnabled === 'boolean')
         patch.longTermMemoryEnabled = value.longTermMemoryEnabled;
+    if (typeof value.fileAccessEnabled === 'boolean')
+        patch.fileAccessEnabled = value.fileAccessEnabled;
+    if (typeof value.browserAutomationEnabled === 'boolean')
+        patch.browserAutomationEnabled = value.browserAutomationEnabled;
+    if (typeof value.applicationControlEnabled === 'boolean')
+        patch.applicationControlEnabled = value.applicationControlEnabled;
+    if (typeof value.screenCaptureEnabled === 'boolean')
+        patch.screenCaptureEnabled = value.screenCaptureEnabled;
+    if (typeof value.microphoneAccessEnabled === 'boolean')
+        patch.microphoneAccessEnabled = value.microphoneAccessEnabled;
+    if (Array.isArray(value.allowedDirectories) && value.allowedDirectories.every((entry) => typeof entry === 'string'))
+        patch.allowedDirectories = value.allowedDirectories.slice(0, 12);
+    if (typeof value.localActivityHistoryEnabled === 'boolean')
+        patch.localActivityHistoryEnabled = value.localActivityHistoryEnabled;
+    if (value.confirmationPreference === 'always' || value.confirmationPreference === 'summary')
+        patch.confirmationPreference = value.confirmationPreference;
     if (typeof value.avatarScale === 'number' && Number.isFinite(value.avatarScale))
         patch.avatarScale = value.avatarScale;
     if (typeof value.startWithWindows === 'boolean')
         patch.startWithWindows = value.startWithWindows;
     return patch;
+}
+function isTrustedSender(event) {
+    const owner = companion?.get();
+    return Boolean(owner && !owner.isDestroyed() && (0, ipc_guard_1.isTrustedIpcSender)(event.sender.id, owner.webContents.id));
+}
+function assertTrustedSender(event) {
+    if (!isTrustedSender(event))
+        throw new Error('Untrusted IPC sender.');
+}
+function localIntentResponse(id, intent) {
+    const safeId = typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id) ? id : 'local-task';
+    if (intent.kind === 'browser-operation')
+        return { id: safeId, reply: 'I recognized a browser task. Local execution is not available yet, so nothing was opened.', emotion: 'curious', intent: 'browser-task', toolRequest: { kind: 'browser-task', summary: 'Local browser task recognized.', executable: false } };
+    if (intent.kind === 'reminder')
+        return { id: safeId, reply: 'I recognized a reminder request. The Local Task Engine is not enabled yet, so no reminder was created.', emotion: 'curious', intent: 'reminder', toolRequest: { kind: 'reminder', summary: 'Reminder request recognized.', executable: false } };
+    if (intent.kind === 'ambiguous-task')
+        return { id: safeId, reply: intent.clarification ?? 'Please clarify the local task. I will not send it to a cloud provider.', emotion: 'curious', intent: 'unsupported' };
+    return { id: safeId, reply: 'I recognized a local task. It stays on this device and was not sent to cloud AI. Phase 2 only plans and validates tasks; nothing was executed.', emotion: 'curious', intent: 'desktop-task', toolRequest: { kind: 'desktop-task', summary: 'Local task recognized.', executable: false } };
 }
 function activeAvatarPath() {
     const selected = settings.get();

@@ -5,7 +5,7 @@ const electron_1 = require("electron");
 const node_fs_1 = require("node:fs");
 const node_path_1 = require("node:path");
 const defaults = {
-    schemaVersion: 7,
+    schemaVersion: 8,
     avatarKind: 'observer',
     clickThrough: false,
     autonomousWalking: true,
@@ -21,6 +21,14 @@ const defaults = {
     personality: 'friendly',
     conversationHistoryEnabled: true,
     longTermMemoryEnabled: false,
+    fileAccessEnabled: false,
+    browserAutomationEnabled: false,
+    applicationControlEnabled: false,
+    screenCaptureEnabled: false,
+    microphoneAccessEnabled: false,
+    allowedDirectories: [],
+    localActivityHistoryEnabled: true,
+    confirmationPreference: 'always',
     avatarScale: 1,
     startWithWindows: false,
 };
@@ -43,7 +51,7 @@ class SettingsStore {
         const next = {
             ...this.value,
             ...patch,
-            schemaVersion: 7,
+            schemaVersion: 8,
         };
         next.avatarScale = clamp(Number(next.avatarScale) || 1, 0.7, 1.35);
         next.clickThrough = Boolean(next.clickThrough);
@@ -58,6 +66,14 @@ class SettingsStore {
         next.personality = next.personality === 'playful' || next.personality === 'focused' ? next.personality : 'friendly';
         next.conversationHistoryEnabled = Boolean(next.conversationHistoryEnabled);
         next.longTermMemoryEnabled = Boolean(next.longTermMemoryEnabled);
+        next.fileAccessEnabled = Boolean(next.fileAccessEnabled);
+        next.browserAutomationEnabled = Boolean(next.browserAutomationEnabled);
+        next.applicationControlEnabled = Boolean(next.applicationControlEnabled);
+        next.screenCaptureEnabled = Boolean(next.screenCaptureEnabled);
+        next.microphoneAccessEnabled = Boolean(next.microphoneAccessEnabled);
+        next.allowedDirectories = sanitiseDirectories(next.allowedDirectories);
+        next.localActivityHistoryEnabled = Boolean(next.localActivityHistoryEnabled);
+        next.confirmationPreference = next.confirmationPreference === 'summary' ? 'summary' : 'always';
         next.startWithWindows = Boolean(next.startWithWindows);
         next.avatarKind = next.avatarKind === 'vrm' && next.avatarPath ? 'vrm' : 'observer';
         if (next.avatarKind === 'observer')
@@ -87,8 +103,8 @@ class SettingsStore {
         // prior click-through preference must not make the new body-click controls
         // unreachable on the first updated launch.
         const persistedSchemaVersion = value.schemaVersion;
-        const isLegacyAvatarSettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3 && persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7;
-        const hasPreviousShortcutSemantics = persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7;
+        const isLegacyAvatarSettings = persistedSchemaVersion !== 2 && persistedSchemaVersion !== 3 && persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8;
+        const hasPreviousShortcutSemantics = persistedSchemaVersion !== 4 && persistedSchemaVersion !== 5 && persistedSchemaVersion !== 6 && persistedSchemaVersion !== 7 && persistedSchemaVersion !== 8;
         // An old Ollama selection becomes Vireonix automatically. A prior manual
         // Gemini selection retains its model name, but does not enable paid-cloud
         // fallback without the user's explicit new consent.
@@ -110,11 +126,19 @@ class SettingsStore {
             personality: value.personality === 'playful' || value.personality === 'focused' ? value.personality : 'friendly',
             conversationHistoryEnabled: value.conversationHistoryEnabled !== false,
             longTermMemoryEnabled: Boolean(value.longTermMemoryEnabled),
+            fileAccessEnabled: Boolean(value.fileAccessEnabled),
+            browserAutomationEnabled: Boolean(value.browserAutomationEnabled),
+            applicationControlEnabled: Boolean(value.applicationControlEnabled),
+            screenCaptureEnabled: Boolean(value.screenCaptureEnabled),
+            microphoneAccessEnabled: Boolean(value.microphoneAccessEnabled),
+            allowedDirectories: sanitiseDirectories(value.allowedDirectories),
+            localActivityHistoryEnabled: value.localActivityHistoryEnabled !== false,
+            confirmationPreference: value.confirmationPreference === 'summary' ? 'summary' : 'always',
             avatarScale: clamp(Number(value.avatarScale) || 1, 0.7, 1.35),
             startWithWindows: Boolean(value.startWithWindows),
             lastBounds: value.lastBounds && isValidBounds(value.lastBounds) ? value.lastBounds : undefined,
             lastAvatarPosition: value.lastAvatarPosition && isValidAvatarPosition(value.lastAvatarPosition) ? value.lastAvatarPosition : undefined,
-            schemaVersion: 7,
+            schemaVersion: 8,
         };
     }
     write() {
@@ -134,6 +158,11 @@ function sanitiseModelName(value, fallback) {
     const candidate = value.trim();
     // A model name is data passed to a provider, never a shell command.
     return /^[a-zA-Z0-9._:/-]{1,120}$/.test(candidate) ? candidate : fallback;
+}
+function sanitiseDirectories(value) {
+    if (!Array.isArray(value))
+        return [];
+    return [...new Set(value.filter((path) => typeof path === 'string' && path.length > 0 && path.length <= 1024))].slice(0, 12);
 }
 function isValidBounds(value) {
     return [value.x, value.y, value.width, value.height].every(Number.isFinite)

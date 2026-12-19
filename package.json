@@ -15,7 +15,8 @@
     "build:main": "tsc -p tsconfig.electron.json",
     "start": "set \"ELECTRON_RUN_AS_NODE=\" && electron .",
     "dist:win": "npm run build && electron-builder --win nsis",
-    "typecheck": "tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.renderer.json --noEmit"
+    "typecheck": "tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
+    "test:phase2-security": "npm run build:main && node scripts/phase2-security-test.js"
   },
   "dependencies": {
     "@pixiv/three-vrm": "^3.4.2",

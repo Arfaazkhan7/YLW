@@ -5,7 +5,7 @@ declare global {
     ylw: {
       settings: {
         get: () => Promise<YlwSettings>;
-        update: (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'avatarScale' | 'startWithWindows'>>) => Promise<YlwSettings>;
+        update: (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'avatarScale' | 'startWithWindows'>>) => Promise<YlwSettings>;
       };
       avatar: {
         import: () => Promise<{ ok: boolean; error?: string }>;
@@ -28,6 +28,16 @@ declare global {
         clearMemory: () => Promise<{ ok: boolean }>;
         onStream: (listener: (message: YlwAiStream) => void) => () => void;
       };
+      local: {
+        route: (text: string) => Promise<YlwLocalIntent>;
+        tools: () => Promise<YlwLocalTool[]>;
+        mockTool: (id: string, input: unknown) => Promise<{ decision: YlwPolicyDecision; result?: unknown }>;
+        activity: () => Promise<YlwActivityRecord[]>;
+        emergencyStop: () => Promise<{ ok: boolean }>;
+        clearEmergencyStop: () => Promise<{ ok: boolean }>;
+        checkPath: (path: string, operation: string) => Promise<{ allowed: boolean; canonicalPath?: string; reason: string }>;
+      };
+      privacy: { chooseDirectory: () => Promise<string | null>; };
       window: {
         moveBy: (x: number, y: number) => void;
         setDragging: (active: boolean) => void;
@@ -51,7 +61,7 @@ declare global {
   }
 
   interface YlwSettings {
-    schemaVersion: 7;
+    schemaVersion: 8;
     avatarKind: 'observer' | 'vrm';
     avatarPath?: string;
     clickThrough: boolean;
@@ -66,6 +76,14 @@ declare global {
     personality: 'friendly' | 'playful' | 'focused';
     conversationHistoryEnabled: boolean;
     longTermMemoryEnabled: boolean;
+    fileAccessEnabled: boolean;
+    browserAutomationEnabled: boolean;
+    applicationControlEnabled: boolean;
+    screenCaptureEnabled: boolean;
+    microphoneAccessEnabled: boolean;
+    allowedDirectories: string[];
+    localActivityHistoryEnabled: boolean;
+    confirmationPreference: 'always' | 'summary';
     avatarScale: number;
     startWithWindows: boolean;
     lastBounds?: { x: number; y: number; width: number; height: number };
@@ -97,4 +115,8 @@ declare global {
   type YlwAiStatus = { provider: 'vireonix' | 'gemini'; model: string; geminiBackupEnabled: boolean; geminiKeyConfigured: boolean; secureStorageAvailable: boolean };
   type YlwAiConnectionResult = { ok: boolean; message: string; models?: string[]; backupAvailable: boolean; geminiKeyConfigured: boolean; secureStorageAvailable: boolean };
   type YlwAiStream = { id: string; delta: string };
+  type YlwLocalIntent = { kind: string; confidence: number; entities: Record<string, string | undefined>; steps: Array<{ action: string; entities: Record<string, string | undefined> }>; cloudAllowed: boolean; clarification?: string };
+  type YlwLocalTool = { id: string; title: string; permission: string; risk: string; timeoutMs: number; cancellable: boolean };
+  type YlwPolicyDecision = { allowed: boolean; requiresConfirmation: boolean; reason: string; risk: string };
+  type YlwActivityRecord = { timestamp: number; action: string; decision: string };
 }
