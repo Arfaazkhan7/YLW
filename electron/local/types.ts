@@ -24,7 +24,7 @@ export type LocalIntent = {
   kind: LocalIntentKind;
   confidence: number;
   entities: LocalEntities;
-  steps: Array<{ action: string; entities: LocalEntities }>;
+  steps: Array<{ kind: LocalIntentKind; action: string; entities: LocalEntities }>;
   cloudAllowed: boolean;
   clarification?: string;
 };

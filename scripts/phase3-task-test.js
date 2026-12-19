@@ -51,6 +51,20 @@ const { discoverBrowserProfiles, isSafeProfileId } = require('../dist-electron/t
     assert.equal((await workflow.execute(planned.id)).status, 'completed');
     await assert.rejects(() => workflow.execute(planned.id), /cannot be executed again/);
     assert.equal(calls, 1);
+    const multiCalls = [];
+    const multi = new WorkflowEngine(new SecurityEngine(), {
+      execute: async (tool, input) => { multiCalls.push({ tool, application: input.application }); return { verified: true, message: `${input.application} launched.` }; },
+    }, () => ({ applicationControlEnabled: true }), () => {});
+    const multiPlan = multi.plan(new LocalIntentRouter().route('open calculator then open notepad'));
+    assert.equal(multiPlan.steps.length, 2);
+    assert.deepEqual(multiPlan.steps[1].dependsOn, [multiPlan.steps[0].id]);
+    assert.equal((await multi.execute(multiPlan.id)).status, 'completed');
+    assert.deepEqual(multiCalls.map((item) => item.application), ['calculator', 'notepad']);
+    const partial = new WorkflowEngine(new SecurityEngine(), {
+      execute: async (_tool, input) => input.application === 'notepad' ? { verified: false, message: 'Notepad unavailable.' } : { verified: true, message: 'Calculator launched.' },
+    }, () => ({ applicationControlEnabled: true }), () => {});
+    const partialPlan = partial.plan(new LocalIntentRouter().route('open calculator then open notepad'));
+    assert.equal((await partial.execute(partialPlan.id)).status, 'partial');
     const cancelling = new WorkflowEngine(new SecurityEngine(), {
       execute: (_id, _input, _settings, signal) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })),
     }, () => ({ applicationControlEnabled: true }), () => {});
@@ -58,6 +72,6 @@ const { discoverBrowserProfiles, isSafeProfileId } = require('../dist-electron/t
     const running = cancelling.execute(pending.id);
     assert.equal(cancelling.cancel(pending.id), true);
     assert.equal((await running).status, 'cancelled');
-    console.log('Phase 3 local file demonstration: passed');
+    console.log('Phase 3 local task regression: passed');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 })().catch((error) => { console.error(error); process.exit(1); });

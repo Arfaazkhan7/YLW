@@ -13,7 +13,7 @@ export class LocalIntentRouter {
     const steps = splitSteps(text).map((step) => this.classifyStep(step));
     const primary = steps[0] ?? this.classifyStep(text);
     const entities = this.resolveReferences(primary.entities, text);
-    const result: LocalIntent = { ...primary, entities, steps: steps.map((step) => ({ action: step.entities.action ?? step.kind, entities: step.entities })) };
+    const result: LocalIntent = { ...primary, entities, steps: steps.map((step, index) => ({ kind: step.kind, action: step.entities.action ?? step.kind, entities: index === 0 ? entities : step.entities })) };
     if (isTask(result.kind)) this.lastTask = result;
     return result;
   }
@@ -52,7 +52,7 @@ export class LocalIntentRouter {
 }
 
 function make(kind: LocalIntentKind, confidence: number, entities: LocalEntities, cloudAllowed: boolean, clarification?: string): LocalIntent {
-  return { kind, confidence, entities, steps: [{ action: entities.action ?? kind, entities }], cloudAllowed, clarification: confidence < .7 && !cloudAllowed ? clarification ?? 'Could you clarify the requested local action?' : clarification };
+  return { kind, confidence, entities, steps: [{ kind, action: entities.action ?? kind, entities }], cloudAllowed, clarification: confidence < .7 && !cloudAllowed ? clarification ?? 'Could you clarify the requested local action?' : clarification };
 }
 function isTask(kind: LocalIntentKind): boolean { return ['file-search', 'file-operation', 'application-control', 'browser-operation', 'system-operation', 'reminder', 'ambiguous-task', 'unsupported'].includes(kind); }
 function splitSteps(text: string): string[] { return text.split(/\b(?:then|and then|after that|apram|appuram)\b|பிறகு|அப்புறம்/i).map((part) => part.trim()).filter(Boolean).slice(0, 4); }

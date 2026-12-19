@@ -10,7 +10,11 @@ export class WorkflowEngine {
   private readonly controllers = new Map<string, AbortController>();
   constructor(private readonly security: SecurityEngine, private readonly skills: LocalSkills, private readonly settings: () => AppSettings, private readonly emit: (event: TaskEvent) => void) {}
   plan(intent: LocalIntent): LocalTask {
-    const step = planStep(intent); const now = Date.now(); const task: LocalTask = { id: randomUUID(), title: intent.kind, status: step ? 'queued' : 'unsupported', steps: step ? [step] : [], createdAt: now, updatedAt: now, message: step ? 'Task queued locally.' : intent.clarification ?? 'That local task is unsupported.' };
+    const planned = intent.steps.map((part) => planStep({ ...intent, kind: part.kind, entities: part.entities }));
+    const supported = planned.length > 0 && planned.every((step) => step !== undefined);
+    const steps = supported ? planned as TaskStep[] : [];
+    for (let index = 1; index < steps.length; index++) steps[index].dependsOn = [steps[index - 1].id];
+    const now = Date.now(); const task: LocalTask = { id: randomUUID(), title: intent.kind, status: supported ? 'queued' : 'unsupported', steps, createdAt: now, updatedAt: now, message: supported ? `${steps.length} local step(s) queued.` : intent.clarification ?? 'At least one requested local step is unsupported; nothing was queued.' };
     this.tasks.set(task.id, task); this.event(task, 'task-queued', task.message); return snapshot(task);
   }
   async execute(id: unknown, confirmed = false): Promise<LocalTask> {
@@ -22,6 +26,8 @@ export class WorkflowEngine {
     try {
       for (const step of task.steps) {
         if (controller.signal.aborted) return this.cancelled(task, step);
+        if (step.status === 'completed') continue;
+        if (step.dependsOn?.some((dependency) => task.steps.find((candidate) => candidate.id === dependency)?.status !== 'completed')) return this.failed(task, step, 'A required previous step was not completed.');
         this.event(task, 'step-started', `Starting ${step.toolId}.`, step.id); step.status = 'running'; step.attempts += 1;
         const decision = this.security.evaluate(step.toolId, step.input, this.settings());
         this.event(task, 'action-requested', decision.reason, step.id);
@@ -46,7 +52,7 @@ export class WorkflowEngine {
   cancelPending(id: unknown): boolean { const task = typeof id === 'string' ? this.tasks.get(id) : undefined; if (!task || (task.status !== 'queued' && task.status !== 'awaiting-confirmation')) return false; this.cancelled(task, task.steps.find((step) => step.status === 'awaiting-confirmation')); return true; }
   cancelAll(): void { this.controllers.forEach((controller) => controller.abort()); }
   get(id: unknown): LocalTask | undefined { return typeof id === 'string' ? this.tasks.get(id) && snapshot(this.tasks.get(id)!) : undefined; }
-  private failed(task: LocalTask, step: TaskStep | undefined, message: string): LocalTask { if (step) step.status = 'failed'; task.status = 'failed'; task.message = message; this.event(task, 'task-failed', message, step?.id); return snapshot(task); }
+  private failed(task: LocalTask, step: TaskStep | undefined, message: string): LocalTask { if (step) step.status = 'failed'; const completed = task.steps.filter((item) => item.status === 'completed').length; task.status = completed ? 'partial' : 'failed'; task.message = completed ? `${completed} step(s) completed before failure: ${message}` : message; this.event(task, 'task-failed', task.message, step?.id); return snapshot(task); }
   private cancelled(task: LocalTask, step?: TaskStep): LocalTask { if (step) step.status = 'cancelled'; task.status = 'cancelled'; task.message = 'Task cancelled.'; this.event(task, 'task-cancelled', task.message, step?.id); return snapshot(task); }
   private event(task: LocalTask, type: TaskEvent['type'], message: string, stepId?: string, targetId?: string, bounds?: TaskEvent['bounds']): void { task.updatedAt = Date.now(); this.emit({ taskId: task.id, type, timestamp: task.updatedAt, stepId, message, targetId, bounds }); }
 }
