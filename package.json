@@ -22,7 +22,8 @@
     "test:phase5b-voice": "npm run build:main && node scripts/phase5b-voice-test.js",
     "test:phase6-reminders": "npm run build:main && node scripts/phase6-reminder-test.js",
     "test:phase6-memory": "npm run build:main && node scripts/phase6-memory-test.js",
-    "test:phase6-memory-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-memory-smoke.cjs"
+    "test:phase6-memory-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-memory-smoke.cjs",
+    "test:phase6-files-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-files-smoke.cjs"
   },
   "dependencies": {
     "@pixiv/three-vrm": "^3.4.2",

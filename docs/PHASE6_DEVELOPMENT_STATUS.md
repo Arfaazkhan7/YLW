@@ -36,7 +36,7 @@ The application remains under development. No installer or Setup.exe was generat
 | Observer and VRMA startup | Implemented and live tested | Development renderer reports Observer ready and 25 valid animations. Full movement and animation visual review remains open. |
 | Native UI Automation | Partially implemented | Controlled WPF actions were verified in the previous milestone. General browser and multi-app workflows remain open. |
 | Browser profiles and public URLs | Partially implemented | Profile identifiers were discovered locally. Website load, tab switching and YouTube playback have not been verified. |
-| Local files | Implemented but not fully live tested | Search/read/copy and no-overwrite creation passed controlled local tests. Opening and recycle-bin deletion are wired with approved-root policy; live Electron deletion test is still open. |
+| Local files | Partially live tested | A real Electron smoke test created an approved temporary folder and file, copied, moved, renamed and recycled temporary items successfully. The full chat confirmation path, file opening and arbitrary user-approved folders remain untested. |
 | Reminders | Implemented but not fully live tested | A short reminder fired once after store restart in the controlled scheduler test. The Electron desktop notification and voice delivery path has not been observed end to end. |
 | Local voice | Blocked by environment | No configured whisper.cpp executable/model or confirmed microphone result. Speech-to-task routing and local TTS are wired; actual English/Tamil/mixed recognition remains untested. |
 | Long-term conversation memory | Partially implemented | New writes use Electron Windows secure storage when available; legacy plaintext JSON is migrated on read. A separate private fact store now supports review, editing and export; the private store passed an actual Electron Windows protected-storage round trip. |
@@ -56,7 +56,7 @@ Explicit `remember that ...`, `what do you remember`, `list memories`, and `forg
 | Remaining area | Status | Actual evidence and limitation |
 | --- | --- | --- |
 | Browser tabs and YouTube | Partially implemented | Local profile discovery and public URL planning exist; tab detection, channel selection and verified playback remain unimplemented. |
-| Desktop and file operations | Partially implemented | Controlled file policy and skills tests pass. General live application close, window switching, UI element interaction and recycle-bin deletion need end-to-end validation. |
+| Desktop and file operations | Partially implemented | `test:phase6-files-electron` passed for temporary folder/file creation, copy, move, rename and recycle-bin deletion through actual Electron shell APIs. The task confirmation dialog and broader application/UI interaction still need end-to-end validation. |
 | Multi-step intelligence | Partially implemented | Sequential supported workflows and partial-result stopping pass tests. Tamil/Tanglish conditional and multi-application flows are incomplete. |
 | Local voice | Blocked by environment | No installed offline recognizer/model or confirmed microphone and Tamil voice. Routing and cancellation have regression coverage only. |
 | Reminders | Implemented but not fully live-tested | Controlled short reminder survives restart and fires once. Native notification and spoken delivery are not yet observed in the desktop app. |
@@ -67,5 +67,7 @@ Explicit `remember that ...`, `what do you remember`, `list memories`, and `forg
 | Settings and offline operation | Partially validated | Existing settings and new memory controls compile. Individual live UI and offline acceptance checks remain open. |
 
 After checkpoint `35c5fb7`, `npm.cmd run dev` restarted successfully. Electron reported Observer VRM 0.x, 25 valid VRMA assets, zero animation registry issues and a ready renderer scene. Existing VRM look-at/proxy and development CSP warnings remain. The private-memory buttons and dialogs were not exercised visually in this startup check.
+
+`test:phase6-files-electron` subsequently passed against a disposable directory under the Windows temporary folder. The test verified actual file and folder creation, copy, move, rename and `shell.trashItem` removal, then cleaned up its own remaining temporary directory. This calls the local skills directly; it does not prove the chat, permission or confirmation UI end to end.
 
 The project is still in development. No installer or Setup.exe was generated. Do not treat the incomplete areas as finished.
