@@ -8,16 +8,25 @@ const text = (value: unknown): boolean => typeof value === 'string' && value.tri
 const pathInput = (value: unknown): boolean => object(value) && text(value.path);
 const appInput = (value: unknown): boolean => object(value) && text(value.application);
 const urlInput = (value: unknown): boolean => object(value) && text(value.url) && /^https?:\/\//i.test(value.url as string);
+const pairInput = (value: unknown): boolean => object(value) && text(value.source) && text(value.destination);
+const searchInput = (value: unknown): boolean => object(value) && text(value.root) && (value.query === undefined || text(value.query));
+const notificationInput = (value: unknown): boolean => object(value) && text(value.title) && text(value.body);
 
 const definitions: LocalToolDefinition[] = [
   tool('application.open', 'Open approved application', 'application-control', 'low', appInput),
+  tool('application.discover', 'Discover registered or running applications', 'application-control', 'low', (value) => object(value)),
+  tool('application.close', 'Close an application', 'application-control', 'confirmation', appInput),
   tool('browser.open-public', 'Open public website', 'browser-automation', 'low', urlInput),
-  tool('file.search', 'Search approved directory', 'file-access', 'permission', pathInput),
+  tool('file.search', 'Search approved directory', 'file-access', 'permission', searchInput),
   tool('file.read-selected', 'Read explicitly selected file', 'file-access', 'permission', pathInput),
   tool('file.create-folder', 'Create folder', 'file-access', 'permission', pathInput),
-  tool('file.copy', 'Copy file', 'file-access', 'permission', pathInput),
+  tool('file.copy', 'Copy file', 'file-access', 'permission', pairInput),
+  tool('file.move', 'Move file', 'file-access', 'permission', pairInput),
+  tool('file.rename', 'Rename file', 'file-access', 'permission', pairInput),
   tool('file.delete', 'Delete file', 'file-access', 'confirmation', pathInput),
   tool('system.volume', 'Adjust volume', 'system-control', 'low', (value) => object(value) && typeof value.level === 'number' && value.level >= 0 && value.level <= 100),
+  tool('system.info', 'Read local CPU and RAM information', 'system-control', 'low', (value) => object(value)),
+  tool('notification.show', 'Show desktop notification', 'application-control', 'low', notificationInput),
   tool('system.sensitive', 'Sensitive system operation', 'system-control', 'confirmation', object),
   tool('reminder.create', 'Create reminder', 'application-control', 'permission', (value) => object(value) && text(value.title)),
 ];

@@ -20,6 +20,8 @@ import { LocalIntentRouter } from './local/intent-router';
 import { SecurityEngine } from './local/security-engine';
 import { RestrictedFilesystemPolicy } from './local/filesystem-policy';
 import { isTrustedIpcSender } from './local/ipc-guard';
+import { LocalSkills } from './tasks/local-skills';
+import { WorkflowEngine } from './tasks/workflow-engine';
 import { SettingsStore } from './settings';
 import { CompanionWindow } from './window-manager';
 
@@ -34,6 +36,7 @@ let aiSecrets: AiSecretStore;
 let localRouter: LocalIntentRouter;
 let securityEngine: SecurityEngine;
 let filesystemPolicy: RestrictedFilesystemPolicy;
+let workflowEngine: WorkflowEngine;
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
@@ -80,6 +83,7 @@ app.whenReady().then(() => {
   localRouter = new LocalIntentRouter();
   securityEngine = new SecurityEngine();
   filesystemPolicy = new RestrictedFilesystemPolicy();
+  workflowEngine = new WorkflowEngine(securityEngine, new LocalSkills(filesystemPolicy), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
   animationRegistry = createAnimationRegistry(bundledAnimationRoot());
   const observer = bundledAvatarPath();
   try {
@@ -295,6 +299,10 @@ function registerIpc(): void {
     const allowedOperation = operation === 'search' || operation === 'read' || operation === 'create' || operation === 'copy' || operation === 'delete' ? operation : 'read';
     return filesystemPolicy.evaluate(path, settings.get().allowedDirectories, allowedOperation);
   });
+  ipcMain.handle('task:plan', (event, text: unknown) => { assertTrustedSender(event); return workflowEngine.plan(localRouter.route(text)); });
+  ipcMain.handle('task:execute', (event, id: unknown, confirmed: unknown) => { assertTrustedSender(event); return workflowEngine.execute(id, confirmed === true); });
+  ipcMain.on('task:cancel', (event, id: unknown) => { if (isTrustedSender(event)) workflowEngine.cancel(id); });
+  ipcMain.handle('task:get', (event, id: unknown) => { assertTrustedSender(event); return workflowEngine.get(id) ?? null; });
   ipcMain.on('avatar:ready', () => {
     const window = companion.get();
     if (window) window.webContents.send('companion:walk-state', companion.getWalkState());

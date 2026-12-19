@@ -156,6 +156,9 @@ export default function App() {
         ? { ...message, text: message.text + event.delta }
         : message));
     });
+    const stopTaskEvents = window.ylw.tasks.onEvent((event) => {
+      if (event.type === 'task-failed' || event.type === 'task-cancelled') say(event.message);
+    });
     void window.ylw.window.getWalkState().then((state) => {
       liveWalkStateRef.current = state;
       setWalkState(state);
@@ -170,6 +173,7 @@ export default function App() {
       stopWalkState();
       stopAvatarPosition();
       stopAiStream();
+      stopTaskEvents();
       window.clearTimeout(clearMessage.current);
       window.clearTimeout(clickTimer.current);
       window.clearTimeout(previewFallbackTimer.current);
@@ -368,7 +372,13 @@ export default function App() {
     setChatText('');
     setChatBusy(true);
     setChatMessages((previous) => [...previous.slice(-9), { id: `${id}_user`, role: 'user', text }, { id, role: 'assistant', text: '' }]);
-    void window.ylw.ai.chat({ id, text }).then((response) => {
+    void window.ylw.tasks.plan(text).then(async (task) => {
+      if (task.status !== 'unsupported') {
+        const completed = task.status === 'queued' ? await window.ylw.tasks.execute(task.id) : task;
+        return { id, reply: completed.message, emotion: 'curious' as const, intent: 'desktop-task' as const, toolRequest: { kind: 'desktop-task' as const, summary: completed.title, executable: false as const } };
+      }
+      return window.ylw.ai.chat({ id, text });
+    }).then((response) => {
       if (activeChatRequest.current !== id) return;
       setChatMessages((previous) => previous.map((message) => message.id === id
         ? { ...message, text: message.text || response.reply, response }

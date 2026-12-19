@@ -38,6 +38,13 @@ declare global {
         checkPath: (path: string, operation: string) => Promise<{ allowed: boolean; canonicalPath?: string; reason: string }>;
       };
       privacy: { chooseDirectory: () => Promise<string | null>; };
+      tasks: {
+        plan: (text: string) => Promise<YlwTask>;
+        execute: (id: string, confirmed?: boolean) => Promise<YlwTask>;
+        cancel: (id: string) => void;
+        get: (id: string) => Promise<YlwTask | null>;
+        onEvent: (listener: (event: YlwTaskEvent) => void) => () => void;
+      };
       window: {
         moveBy: (x: number, y: number) => void;
         setDragging: (active: boolean) => void;
@@ -119,4 +126,6 @@ declare global {
   type YlwLocalTool = { id: string; title: string; permission: string; risk: string; timeoutMs: number; cancellable: boolean };
   type YlwPolicyDecision = { allowed: boolean; requiresConfirmation: boolean; reason: string; risk: string };
   type YlwActivityRecord = { timestamp: number; action: string; decision: string };
+  type YlwTask = { id: string; title: string; status: string; message: string; steps: Array<{ id: string; toolId: string; status: string }> };
+  type YlwTaskEvent = { taskId: string; type: string; timestamp: number; stepId?: string; message: string };
 }

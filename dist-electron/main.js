@@ -11,6 +11,8 @@ const intent_router_1 = require("./local/intent-router");
 const security_engine_1 = require("./local/security-engine");
 const filesystem_policy_1 = require("./local/filesystem-policy");
 const ipc_guard_1 = require("./local/ipc-guard");
+const local_skills_1 = require("./tasks/local-skills");
+const workflow_engine_1 = require("./tasks/workflow-engine");
 const settings_1 = require("./settings");
 const window_manager_1 = require("./window-manager");
 let settings;
@@ -24,6 +26,7 @@ let aiSecrets;
 let localRouter;
 let securityEngine;
 let filesystemPolicy;
+let workflowEngine;
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
 // Three.js loads the VRM with fetch/XHR, so this scheme must be declared before
@@ -65,6 +68,7 @@ electron_1.app.whenReady().then(() => {
     localRouter = new intent_router_1.LocalIntentRouter();
     securityEngine = new security_engine_1.SecurityEngine();
     filesystemPolicy = new filesystem_policy_1.RestrictedFilesystemPolicy();
+    workflowEngine = new workflow_engine_1.WorkflowEngine(securityEngine, new local_skills_1.LocalSkills(filesystemPolicy), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
     animationRegistry = (0, animation_registry_1.createAnimationRegistry)(bundledAnimationRoot());
     const observer = bundledAvatarPath();
     try {
@@ -293,6 +297,11 @@ function registerIpc() {
         const allowedOperation = operation === 'search' || operation === 'read' || operation === 'create' || operation === 'copy' || operation === 'delete' ? operation : 'read';
         return filesystemPolicy.evaluate(path, settings.get().allowedDirectories, allowedOperation);
     });
+    electron_1.ipcMain.handle('task:plan', (event, text) => { assertTrustedSender(event); return workflowEngine.plan(localRouter.route(text)); });
+    electron_1.ipcMain.handle('task:execute', (event, id, confirmed) => { assertTrustedSender(event); return workflowEngine.execute(id, confirmed === true); });
+    electron_1.ipcMain.on('task:cancel', (event, id) => { if (isTrustedSender(event))
+        workflowEngine.cancel(id); });
+    electron_1.ipcMain.handle('task:get', (event, id) => { assertTrustedSender(event); return workflowEngine.get(id) ?? null; });
     electron_1.ipcMain.on('avatar:ready', () => {
         const window = companion.get();
         if (window)

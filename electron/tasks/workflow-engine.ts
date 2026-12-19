@@ -1,0 +1,54 @@
+import { randomUUID } from 'node:crypto';
+import type { AppSettings } from '../settings';
+import type { SecurityEngine } from '../local/security-engine';
+import type { LocalIntent } from '../local/types';
+import type { LocalSkills } from './local-skills';
+import type { LocalTask, TaskEvent, TaskStep } from './types';
+
+export class WorkflowEngine {
+  private readonly tasks = new Map<string, LocalTask>();
+  private readonly controllers = new Map<string, AbortController>();
+  constructor(private readonly security: SecurityEngine, private readonly skills: LocalSkills, private readonly settings: () => AppSettings, private readonly emit: (event: TaskEvent) => void) {}
+  plan(intent: LocalIntent): LocalTask {
+    const step = planStep(intent); const now = Date.now(); const task: LocalTask = { id: randomUUID(), title: intent.kind, status: step ? 'queued' : 'unsupported', steps: step ? [step] : [], createdAt: now, updatedAt: now, message: step ? 'Task queued locally.' : intent.clarification ?? 'That local task is unsupported.' };
+    this.tasks.set(task.id, task); this.event(task, 'task-queued', task.message); return snapshot(task);
+  }
+  async execute(id: unknown, confirmed = false): Promise<LocalTask> {
+    const task = typeof id === 'string' ? this.tasks.get(id) : undefined; if (!task) throw new Error('Unknown task.');
+    const controller = new AbortController(); this.controllers.set(task.id, controller); task.status = 'running';
+    try {
+      for (const step of task.steps) {
+        if (controller.signal.aborted) return this.cancelled(task, step);
+        this.event(task, 'step-started', `Starting ${step.toolId}.`, step.id); step.status = 'running'; step.attempts += 1;
+        const decision = this.security.evaluate(step.toolId, step.input, this.settings());
+        this.event(task, 'action-requested', decision.reason, step.id);
+        if (!decision.allowed) return this.failed(task, step, decision.reason);
+        if (decision.requiresConfirmation && !confirmed) { step.status = 'awaiting-confirmation'; task.status = 'awaiting-confirmation'; task.message = decision.reason; return snapshot(task); }
+        const result = await withTimeout(this.skills.execute(step.toolId, step.input, this.settings(), controller.signal), 15_000, controller.signal);
+        if (!result.verified && !result.partial) return this.failed(task, step, result.message);
+        step.status = 'completed'; this.event(task, 'action-executed', result.message, step.id); this.event(task, 'result-verified', result.message, step.id);
+        task.message = result.message; task.status = result.partial ? 'partial' : 'completed';
+      }
+      this.event(task, 'task-completed', task.message); return snapshot(task);
+    } catch (error) { return this.failed(task, task.steps.find((step) => step.status === 'running'), error instanceof Error ? error.message : 'Task failed.'); }
+    finally { this.controllers.delete(task.id); task.updatedAt = Date.now(); }
+  }
+  cancel(id: unknown): boolean { if (typeof id !== 'string') return false; const controller = this.controllers.get(id); if (!controller) return false; controller.abort(); return true; }
+  get(id: unknown): LocalTask | undefined { return typeof id === 'string' ? this.tasks.get(id) && snapshot(this.tasks.get(id)!) : undefined; }
+  private failed(task: LocalTask, step: TaskStep | undefined, message: string): LocalTask { if (step) step.status = 'failed'; task.status = 'failed'; task.message = message; this.event(task, 'task-failed', message, step?.id); return snapshot(task); }
+  private cancelled(task: LocalTask, step: TaskStep): LocalTask { step.status = 'cancelled'; task.status = 'cancelled'; task.message = 'Task cancelled.'; this.event(task, 'task-cancelled', task.message, step.id); return snapshot(task); }
+  private event(task: LocalTask, type: TaskEvent['type'], message: string, stepId?: string): void { task.updatedAt = Date.now(); this.emit({ taskId: task.id, type, timestamp: task.updatedAt, stepId, message }); }
+}
+function planStep(intent: LocalIntent): TaskStep | undefined {
+  const e = intent.entities; const action = e.action;
+  let toolId: string | undefined; let input: Record<string, unknown> = {};
+  if (intent.kind === 'application-control' && action !== 'close' && e.application) { toolId = 'application.open'; input = { application: e.application }; }
+  else if (intent.kind === 'browser-operation' && e.website) { toolId = 'browser.open-public'; input = { url: /^https?:\/\//i.test(e.website) ? e.website : `https://${e.website}` }; }
+  else if (intent.kind === 'file-search' && e.folder) { toolId = 'file.search'; input = { root: e.folder, query: e.fileName ?? '' }; }
+  else if (intent.kind === 'file-operation' && action === 'read' && e.fileName) { toolId = 'file.read-selected'; input = { path: e.fileName }; }
+  else if (intent.kind === 'reminder') { toolId = 'reminder.create'; input = { title: e.searchQuery ?? 'YLW reminder' }; }
+  if (!toolId) return undefined;
+  return { id: randomUUID(), toolId, input, attempts: 0, status: 'pending' };
+}
+function snapshot(task: LocalTask): LocalTask { return { ...task, steps: task.steps.map((step) => ({ ...step, input: { ...step.input } })) }; }
+function withTimeout<T>(work: Promise<T>, ms: number, signal: AbortSignal): Promise<T> { return new Promise((resolve, reject) => { const timer = setTimeout(() => reject(new Error('Task step timed out.')), ms); signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('Task cancelled.')); }, { once: true }); work.then((value) => { clearTimeout(timer); resolve(value); }, (error) => { clearTimeout(timer); reject(error); }); }); }

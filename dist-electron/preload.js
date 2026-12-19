@@ -43,6 +43,13 @@ const api = {
     privacy: {
         chooseDirectory: () => electron_1.ipcRenderer.invoke('privacy:choose-directory'),
     },
+    tasks: {
+        plan: (text) => electron_1.ipcRenderer.invoke('task:plan', text),
+        execute: (id, confirmed = false) => electron_1.ipcRenderer.invoke('task:execute', id, confirmed),
+        cancel: (id) => electron_1.ipcRenderer.send('task:cancel', id),
+        get: (id) => electron_1.ipcRenderer.invoke('task:get', id),
+        onEvent: (listener) => { const callback = (_event, value) => listener(value); electron_1.ipcRenderer.on('task:event', callback); return () => electron_1.ipcRenderer.removeListener('task:event', callback); },
+    },
     window: {
         moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),
         setDragging: (active) => electron_1.ipcRenderer.send('window:drag-state', active),
