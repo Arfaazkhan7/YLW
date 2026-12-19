@@ -70,6 +70,9 @@ const api = {
   reminders: {
     onDelivered: (listener: (value: { title: string; missed: boolean }) => void) => { const callback = (_event: Electron.IpcRendererEvent, value: { title: string; missed: boolean }) => listener(value); ipcRenderer.on('reminder:delivered', callback); return () => ipcRenderer.removeListener('reminder:delivered', callback); },
   },
+  media: {
+    onChanged: (listener: (value: { kind: 'started' | 'stopped' | 'changed'; application: string; title: string; status: string }) => void) => { const callback = (_event: Electron.IpcRendererEvent, value: { kind: 'started' | 'stopped' | 'changed'; application: string; title: string; status: string }) => listener(value); ipcRenderer.on('media:changed', callback); return () => ipcRenderer.removeListener('media:changed', callback); },
+  },
   uia: { status: () => ipcRenderer.invoke('uia:status') },
   window: {
     moveBy: (x: number, y: number) => ipcRenderer.send('window:move-by', x, y),

@@ -77,6 +77,7 @@ function planStep(intent: LocalIntent): TaskStep | undefined {
     input = { browser: e.browser, ...(e.tabTitlePrefix ? { titlePrefix: e.tabTitlePrefix } : {}) };
   }
   else if (intent.kind === 'browser-operation' && e.website) { toolId = 'browser.open-public'; input = { url: /^https?:\/\//i.test(e.website) ? e.website : `https://${e.website}`, ...(e.browser ? { browser: e.browser } : {}), ...(e.profileId ? { profileId: e.profileId } : {}) }; }
+  else if (intent.kind === 'system-operation' && ['media-current', 'media-play', 'media-pause', 'media-toggle'].includes(action ?? '')) { toolId = `media.${action?.slice('media-'.length)}`; }
   else if (intent.kind === 'file-search' && e.folder) { toolId = 'file.search'; input = { root: e.folder, query: e.fileName ?? '' }; }
   else if (intent.kind === 'file-operation' && action === 'read' && e.fileName) { toolId = 'file.read-selected'; input = { path: e.fileName }; }
   else if (intent.kind === 'file-operation' && (action === 'create' || action === 'create-folder') && e.fileName) { toolId = action === 'create-folder' ? 'file.create-folder' : 'file.create-empty'; input = { path: e.fileName }; }

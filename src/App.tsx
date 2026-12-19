@@ -78,6 +78,7 @@ export default function App() {
   const activeLocalTask = useRef<string | null>(null);
   const speechRef = useRef<LocalSpeechController | null>(null);
   const settingsRef = useRef<YlwSettings | null>(null);
+  const lastMediaCommentAt = useRef(0);
   settingsRef.current = settings;
   const recorderRef = useRef<PushToTalkRecorder | null>(null);
 
@@ -181,6 +182,14 @@ export default function App() {
       say(announcement);
       if (!settingsRef.current?.quietMode) speechRef.current?.speak(announcement, 1);
     });
+    const stopMedia = window.ylw.media.onChanged((event) => {
+      if (!settingsRef.current?.mediaAwarenessEnabled || !settingsRef.current.watchTogetherEnabled || settingsRef.current.quietMode || activeChatRequest.current || activeLocalTask.current) return;
+      if (Date.now() - lastMediaCommentAt.current < 10 * 60_000) return;
+      lastMediaCommentAt.current = Date.now();
+      if (event.kind === 'started') say(event.title ? `Enjoy ${event.title}!` : 'Enjoy the music!');
+      else if (event.kind === 'stopped') say('Media paused.');
+      else if (event.title) say(`Now playing: ${event.title}`);
+    });
     void window.ylw.window.getWalkState().then((state) => {
       liveWalkStateRef.current = state;
       setWalkState(state);
@@ -198,6 +207,7 @@ export default function App() {
       stopTaskEvents();
       stopPushToTalk();
       stopReminder();
+      stopMedia();
       window.clearTimeout(clearMessage.current);
       window.clearTimeout(clickTimer.current);
       window.clearTimeout(previewFallbackTimer.current);
@@ -392,7 +402,7 @@ export default function App() {
     setDragEnabled(false);
   };
 
-  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'pushToTalkShortcut' | 'whisperExecutablePath' | 'whisperModelPath' | 'avatarScale' | 'startWithWindows'>>) => {
+  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'mediaAwarenessEnabled' | 'watchTogetherEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'pushToTalkShortcut' | 'whisperExecutablePath' | 'whisperModelPath' | 'avatarScale' | 'startWithWindows'>>) => {
     void window.ylw.settings.update(patch).then(setSettings);
   };
   const toggleListening = async () => {
@@ -681,6 +691,8 @@ export default function App() {
           <p className="privacy-note">Local task access is off by default. Enabled actions use the local permission and confirmation checks.</p>
           <label><input type="checkbox" checked={settings.fileAccessEnabled} onChange={(event) => updateSettings({ fileAccessEnabled: event.target.checked })} /> File access (approved folders only)</label>
           <label><input type="checkbox" checked={settings.browserAutomationEnabled} onChange={(event) => updateSettings({ browserAutomationEnabled: event.target.checked })} /> Browser automation</label>
+          <label><input type="checkbox" checked={settings.mediaAwarenessEnabled} onChange={(event) => updateSettings({ mediaAwarenessEnabled: event.target.checked })} /> Local media awareness and playback controls</label>
+          <label><input type="checkbox" checked={settings.watchTogetherEnabled} disabled={!settings.mediaAwarenessEnabled} onChange={(event) => updateSettings({ watchTogetherEnabled: event.target.checked })} /> Watch together comments (local metadata only)</label>
           <label><input type="checkbox" checked={settings.applicationControlEnabled} onChange={(event) => updateSettings({ applicationControlEnabled: event.target.checked })} /> Application & system control</label>
           <label><input type="checkbox" checked={settings.screenCaptureEnabled} onChange={(event) => updateSettings({ screenCaptureEnabled: event.target.checked })} /> Screen capture (not implemented)</label>
           <label><input type="checkbox" checked={settings.microphoneAccessEnabled} onChange={(event) => updateSettings({ microphoneAccessEnabled: event.target.checked })} /> Microphone access for local push-to-talk</label>

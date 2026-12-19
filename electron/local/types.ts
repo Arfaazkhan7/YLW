@@ -7,7 +7,7 @@ export type LocalIntentKind =
 export type ToolRisk = 'low' | 'permission' | 'confirmation' | 'blocked';
 export type Permission =
   | 'application-control' | 'browser-automation' | 'file-access'
-  | 'screen-capture' | 'microphone' | 'system-control';
+  | 'screen-capture' | 'microphone' | 'system-control' | 'media-awareness';
 
 export type LocalEntities = {
   action?: string;

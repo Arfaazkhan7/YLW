@@ -30,6 +30,8 @@ import { SpatialCoordinateEngine } from './spatial/coordinate-engine';
 import { LocalInteractionController } from './spatial/interaction-controller';
 import { LocalRecognizer } from './voice/local-recognizer';
 import { UiAutomationService } from './native/uia-service';
+import { MediaSessionService } from './media/media-session';
+import { MediaMonitor } from './media/media-monitor';
 import { SettingsStore } from './settings';
 import { CompanionWindow } from './window-manager';
 
@@ -53,6 +55,7 @@ let registeredPushToTalkShortcut: string | undefined;
 let uiAutomation: UiAutomationService;
 let reminders: ReminderStore;
 let privateMemory: PrivateMemoryStore;
+let mediaMonitor: MediaMonitor;
 const pendingTaskConfirmations = new Set<string>();
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
@@ -110,7 +113,9 @@ app.whenReady().then(() => {
     if (Notification.isSupported()) new Notification({ title: reminder.missed ? 'Missed YLW reminder' : 'YLW reminder', body: reminder.title }).show();
     companion?.get()?.webContents.send('reminder:delivered', { title: reminder.title, missed: Boolean(reminder.missed) });
   });
-  workflowEngine = new WorkflowEngine(securityEngine, new LocalSkills(filesystemPolicy, uiAutomation, reminders), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
+  const mediaSession = new MediaSessionService();
+  workflowEngine = new WorkflowEngine(securityEngine, new LocalSkills(filesystemPolicy, uiAutomation, reminders, mediaSession), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
+  mediaMonitor = new MediaMonitor(mediaSession, () => settings.get(), (event) => companion?.get()?.webContents.send('media:changed', event));
   spatial = new SpatialCoordinateEngine();
   interactionController = new LocalInteractionController(spatial, (state) => companion?.get()?.webContents.send('spatial:state', state));
   localRecognizer = new LocalRecognizer();
@@ -181,6 +186,7 @@ app.whenReady().then(() => {
   });
   createTray();
   registerIpc();
+  mediaMonitor.start();
   globalShortcut.register('CommandOrControl+Shift+Y', () => {
     const overlay = companion.get();
     if (!overlay || overlay.isDestroyed()) return;
@@ -235,7 +241,7 @@ function captureDevelopmentRenderer(window: BrowserWindow, url: string): void {
   }, delay);
 }
 
-app.on('before-quit', () => { quitting = true; uiAutomation?.dispose(); reminders?.dispose(); });
+app.on('before-quit', () => { quitting = true; mediaMonitor?.dispose(); uiAutomation?.dispose(); reminders?.dispose(); });
 app.on('will-quit', () => globalShortcut.unregisterAll());
 
 function registerIpc(): void {
@@ -459,6 +465,8 @@ function validateSettingsPatch(input: unknown): Record<string, unknown> {
   if (typeof value.longTermMemoryEnabled === 'boolean') patch.longTermMemoryEnabled = value.longTermMemoryEnabled;
   if (typeof value.fileAccessEnabled === 'boolean') patch.fileAccessEnabled = value.fileAccessEnabled;
   if (typeof value.browserAutomationEnabled === 'boolean') patch.browserAutomationEnabled = value.browserAutomationEnabled;
+  if (typeof value.mediaAwarenessEnabled === 'boolean') patch.mediaAwarenessEnabled = value.mediaAwarenessEnabled;
+  if (typeof value.watchTogetherEnabled === 'boolean') patch.watchTogetherEnabled = value.watchTogetherEnabled;
   if (typeof value.applicationControlEnabled === 'boolean') patch.applicationControlEnabled = value.applicationControlEnabled;
   if (typeof value.screenCaptureEnabled === 'boolean') patch.screenCaptureEnabled = value.screenCaptureEnabled;
   if (typeof value.microphoneAccessEnabled === 'boolean') patch.microphoneAccessEnabled = value.microphoneAccessEnabled;
@@ -521,6 +529,7 @@ function bundledAnimationRoot(): string {
 
 function updateSettings(patch: Record<string, unknown>) {
   const next = settings.update(patch);
+  if (Object.prototype.hasOwnProperty.call(patch, 'mediaAwarenessEnabled')) mediaMonitor?.refresh();
   companion.setClickThrough(next.clickThrough);
   if (Object.prototype.hasOwnProperty.call(patch, 'autonomousWalking')) companion.setAutonomousWalking(next.autonomousWalking);
   if (Object.prototype.hasOwnProperty.call(patch, 'mouseFollow')) companion.setMouseFollow(next.mouseFollow);

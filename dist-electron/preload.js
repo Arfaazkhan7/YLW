@@ -71,6 +71,9 @@ const api = {
     reminders: {
         onDelivered: (listener) => { const callback = (_event, value) => listener(value); electron_1.ipcRenderer.on('reminder:delivered', callback); return () => electron_1.ipcRenderer.removeListener('reminder:delivered', callback); },
     },
+    media: {
+        onChanged: (listener) => { const callback = (_event, value) => listener(value); electron_1.ipcRenderer.on('media:changed', callback); return () => electron_1.ipcRenderer.removeListener('media:changed', callback); },
+    },
     uia: { status: () => electron_1.ipcRenderer.invoke('uia:status') },
     window: {
         moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),

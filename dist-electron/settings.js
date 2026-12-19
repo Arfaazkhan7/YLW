@@ -23,6 +23,8 @@ const defaults = {
     longTermMemoryEnabled: false,
     fileAccessEnabled: false,
     browserAutomationEnabled: false,
+    mediaAwarenessEnabled: false,
+    watchTogetherEnabled: false,
     applicationControlEnabled: false,
     screenCaptureEnabled: false,
     microphoneAccessEnabled: false,
@@ -76,6 +78,8 @@ class SettingsStore {
         next.longTermMemoryEnabled = Boolean(next.longTermMemoryEnabled);
         next.fileAccessEnabled = Boolean(next.fileAccessEnabled);
         next.browserAutomationEnabled = Boolean(next.browserAutomationEnabled);
+        next.mediaAwarenessEnabled = Boolean(next.mediaAwarenessEnabled);
+        next.watchTogetherEnabled = Boolean(next.watchTogetherEnabled) && next.mediaAwarenessEnabled;
         next.applicationControlEnabled = Boolean(next.applicationControlEnabled);
         next.screenCaptureEnabled = Boolean(next.screenCaptureEnabled);
         next.microphoneAccessEnabled = Boolean(next.microphoneAccessEnabled);
@@ -149,6 +153,8 @@ class SettingsStore {
             longTermMemoryEnabled: Boolean(value.longTermMemoryEnabled),
             fileAccessEnabled: Boolean(value.fileAccessEnabled),
             browserAutomationEnabled: Boolean(value.browserAutomationEnabled),
+            mediaAwarenessEnabled: Boolean(value.mediaAwarenessEnabled),
+            watchTogetherEnabled: Boolean(value.watchTogetherEnabled) && Boolean(value.mediaAwarenessEnabled),
             applicationControlEnabled: Boolean(value.applicationControlEnabled),
             screenCaptureEnabled: Boolean(value.screenCaptureEnabled),
             microphoneAccessEnabled: Boolean(value.microphoneAccessEnabled),

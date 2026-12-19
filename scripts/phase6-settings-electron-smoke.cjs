@@ -18,6 +18,12 @@ app.whenReady().then(() => {
     assert.equal(new SettingsStore().get().geminiBackupEnabled, true);
     settings.update({ geminiBackupEnabled: false });
     assert.equal(new SettingsStore().get().geminiBackupEnabled, false);
+    settings.update({ watchTogetherEnabled: true });
+    assert.equal(new SettingsStore().get().watchTogetherEnabled, false, 'Watch together requires media permission.');
+    settings.update({ mediaAwarenessEnabled: true, watchTogetherEnabled: true });
+    assert.equal(new SettingsStore().get().watchTogetherEnabled, true);
+    settings.update({ mediaAwarenessEnabled: false });
+    assert.equal(new SettingsStore().get().watchTogetherEnabled, false);
     fs.writeFileSync(path.join(temporaryRoot, 'ylw-settings.json'), JSON.stringify({ schemaVersion: 6, aiProvider: 'gemini', geminiBackupEnabled: true }));
     assert.equal(new SettingsStore().get().geminiBackupEnabled, false);
     console.log('Settings backup consent persistence and legacy migration: passed');

@@ -11,6 +11,7 @@ import type { SkillResult } from './types';
 import type { UiAutomationRequest, UiAutomationService } from '../native/uia-service';
 import { discoverBrowserProfiles, isSafeProfileId, type BrowserId } from './browser-profiles';
 import type { ReminderStore } from './reminder-store';
+import type { MediaSessionService, MediaAction } from '../media/media-session';
 
 const APPS: Record<string, { exe: string; paths?: string[] }> = {
   calculator: { exe: 'calc.exe' }, notepad: { exe: 'notepad.exe' }, explorer: { exe: 'explorer.exe' }, 'file explorer': { exe: 'explorer.exe' }, edge: { exe: 'msedge.exe' },
@@ -19,7 +20,7 @@ const APPS: Record<string, { exe: string; paths?: string[] }> = {
 };
 
 export class LocalSkills {
-  constructor(private readonly policy: RestrictedFilesystemPolicy, private readonly automation?: UiAutomationService, private readonly reminders?: ReminderStore) {}
+  constructor(private readonly policy: RestrictedFilesystemPolicy, private readonly automation?: UiAutomationService, private readonly reminders?: ReminderStore, private readonly media?: MediaSessionService) {}
   async execute(id: string, input: Record<string, unknown>, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
     if (signal.aborted) throw new Error('Cancelled.');
     if (id === 'application.open') return this.open(String(input.application), signal);
@@ -30,6 +31,16 @@ export class LocalSkills {
     if (id === 'browser.discover-profiles') return this.browserProfiles(signal);
     if (id === 'browser.navigate') return this.navigateBrowser(input, signal);
     if (id === 'browser.list-tabs' || id === 'browser.new-tab' || id === 'browser.select-tab' || id === 'browser.close-tab') return this.browserTabAction(id, input, signal);
+    if (id === 'media.current' || id === 'media.play' || id === 'media.pause' || id === 'media.toggle') {
+      if (!this.media) return { verified: false, message: 'Local Windows media support is unavailable.' };
+      const action: MediaAction = id === 'media.current' ? 'snapshot' : id.slice('media.'.length) as MediaAction;
+      const result = await this.media.request(action, signal);
+      const description = [result.application, result.title].filter(Boolean).join(': ');
+      const message = result.ok && result.available
+        ? `${description || 'Media session'} is ${result.status ?? 'active'}.`
+        : result.message;
+      return { verified: result.ok && (result.available || action === 'snapshot'), message, data: result.available ? { application: result.application, title: result.title, artist: result.artist, status: result.status } : undefined };
+    }
     if (id === 'reminder.list') { const reminders = this.reminders?.list() ?? []; return { verified: Boolean(this.reminders), message: reminders.length ? `Active reminders: ${reminders.map((item) => `${item.title} (${item.id}, ${new Date(item.dueAt).toLocaleString()})`).join('; ')}` : 'No active reminders.', data: { reminders } }; }
     if (id === 'reminder.create') { if (!this.reminders) return { verified: false, message: 'Local reminder storage is unavailable.' }; const reminder = this.reminders.create(input.title, input.dueAt); return { verified: true, message: `Reminder set for ${new Date(reminder.dueAt).toLocaleString()}: ${reminder.title}.`, data: { reminder } }; }
     if (id === 'reminder.edit') { if (!this.reminders) return { verified: false, message: 'Local reminder storage is unavailable.' }; const reminder = this.reminders.edit(input.id, input.title, input.dueAt); return { verified: true, message: `Reminder updated for ${new Date(reminder.dueAt).toLocaleString()}: ${reminder.title}.`, data: { reminder } }; }

@@ -79,6 +79,16 @@ const { discoverBrowserProfiles, isSafeProfileId } = require('../dist-electron/t
     const closeTabPlan = tabEngine.plan(closeTabIntent);
     assert.equal(closeTabPlan.steps[0].toolId, 'browser.close-tab');
     assert.equal((await tabEngine.execute(closeTabPlan.id)).status, 'awaiting-confirmation');
+    const mediaRouter = new LocalIntentRouter();
+    const mediaIntent = mediaRouter.route("what's playing");
+    assert.equal(mediaIntent.cloudAllowed, false);
+    const mediaEngine = new WorkflowEngine(new SecurityEngine(), { execute: async () => ({ verified: true, message: 'observed' }) }, () => ({ mediaAwarenessEnabled: false }), () => {});
+    const deniedMedia = mediaEngine.plan(mediaIntent);
+    assert.equal(deniedMedia.steps[0].toolId, 'media.current');
+    assert.equal((await mediaEngine.execute(deniedMedia.id)).status, 'failed');
+    assert.equal(mediaRouter.route('pause media').entities.action, 'media-pause');
+    assert.equal(mediaRouter.route('resume media').entities.action, 'media-play');
+    assert.equal(new SafeToolRegistry().validate('media.pause', {}).tool?.permission, 'media-awareness');
     const browserRoot = path.join(root, 'Google', 'Chrome', 'User Data');
     fs.mkdirSync(path.join(browserRoot, 'Default'), { recursive: true });
     fs.mkdirSync(path.join(browserRoot, 'Profile 2'), { recursive: true });

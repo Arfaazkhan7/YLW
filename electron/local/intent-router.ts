@@ -26,6 +26,12 @@ export class LocalIntentRouter {
     if (/^(?:ylw[, ]*)?(?:please\s+)?(?:remember that|forget memory|what do you remember|list memories|show memories)\b/i.test(text)) {
       return this.ambiguous('Private memory commands are handled locally. Open AI settings to review saved items.');
     }
+    if (/^(?:ylw[, ]*)?(?:please\s+)?(?:what(?:'s| is) playing|(?:show|check|current) media(?: status| session)?|(?:play|resume|pause|toggle) (?:the )?(?:media|music|playback))\??$/i.test(text)) {
+      const action = /\b(pause)\b/i.test(text) ? 'media-pause'
+        : /\b(play|resume)\b/i.test(text) && !/\bplaying\b/i.test(text) ? 'media-play'
+          : /\btoggle\b/i.test(text) ? 'media-toggle' : 'media-current';
+      return make('system-operation', .95, { action }, false);
+    }
     if (/\bwhat\s+(?:are\s+)?(?:the\s+)?(?:open\s+|running\s+|visible\s+)?windows\b|\bwhat windows are open\b/i.test(text)) {
       return make('application-control', .9, { action: 'list-windows' }, false);
     }

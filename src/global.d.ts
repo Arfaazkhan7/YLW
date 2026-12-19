@@ -5,7 +5,7 @@ declare global {
     ylw: {
       settings: {
         get: () => Promise<YlwSettings>;
-        update: (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'avatarScale' | 'startWithWindows'>>) => Promise<YlwSettings>;
+        update: (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'mediaAwarenessEnabled' | 'watchTogetherEnabled' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'avatarScale' | 'startWithWindows'>>) => Promise<YlwSettings>;
       };
       avatar: {
         import: () => Promise<{ ok: boolean; error?: string }>;
@@ -63,6 +63,7 @@ declare global {
         onPushToTalk: (listener: () => void) => () => void;
       };
       reminders: { onDelivered: (listener: (value: { title: string; missed: boolean }) => void) => () => void; };
+      media: { onChanged: (listener: (value: { kind: 'started' | 'stopped' | 'changed'; application: string; title: string; status: string }) => void) => () => void; };
       uia: { status: () => Promise<{ available: boolean; activeRequests: number }>; };
       window: {
         moveBy: (x: number, y: number) => void;
@@ -104,6 +105,8 @@ declare global {
     longTermMemoryEnabled: boolean;
     fileAccessEnabled: boolean;
     browserAutomationEnabled: boolean;
+    mediaAwarenessEnabled: boolean;
+    watchTogetherEnabled: boolean;
     applicationControlEnabled: boolean;
     screenCaptureEnabled: boolean;
     microphoneAccessEnabled: boolean;

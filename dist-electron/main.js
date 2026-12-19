@@ -19,6 +19,8 @@ const coordinate_engine_1 = require("./spatial/coordinate-engine");
 const interaction_controller_1 = require("./spatial/interaction-controller");
 const local_recognizer_1 = require("./voice/local-recognizer");
 const uia_service_1 = require("./native/uia-service");
+const media_session_1 = require("./media/media-session");
+const media_monitor_1 = require("./media/media-monitor");
 const settings_1 = require("./settings");
 const window_manager_1 = require("./window-manager");
 let settings;
@@ -41,6 +43,7 @@ let registeredPushToTalkShortcut;
 let uiAutomation;
 let reminders;
 let privateMemory;
+let mediaMonitor;
 const pendingTaskConfirmations = new Set();
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
@@ -94,7 +97,9 @@ electron_1.app.whenReady().then(() => {
             new electron_1.Notification({ title: reminder.missed ? 'Missed YLW reminder' : 'YLW reminder', body: reminder.title }).show();
         companion?.get()?.webContents.send('reminder:delivered', { title: reminder.title, missed: Boolean(reminder.missed) });
     });
-    workflowEngine = new workflow_engine_1.WorkflowEngine(securityEngine, new local_skills_1.LocalSkills(filesystemPolicy, uiAutomation, reminders), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
+    const mediaSession = new media_session_1.MediaSessionService();
+    workflowEngine = new workflow_engine_1.WorkflowEngine(securityEngine, new local_skills_1.LocalSkills(filesystemPolicy, uiAutomation, reminders, mediaSession), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
+    mediaMonitor = new media_monitor_1.MediaMonitor(mediaSession, () => settings.get(), (event) => companion?.get()?.webContents.send('media:changed', event));
     spatial = new coordinate_engine_1.SpatialCoordinateEngine();
     interactionController = new interaction_controller_1.LocalInteractionController(spatial, (state) => companion?.get()?.webContents.send('spatial:state', state));
     localRecognizer = new local_recognizer_1.LocalRecognizer();
@@ -169,6 +174,7 @@ electron_1.app.whenReady().then(() => {
     });
     createTray();
     registerIpc();
+    mediaMonitor.start();
     electron_1.globalShortcut.register('CommandOrControl+Shift+Y', () => {
         const overlay = companion.get();
         if (!overlay || overlay.isDestroyed())
@@ -228,7 +234,7 @@ function captureDevelopmentRenderer(window, url) {
         }).catch((error) => console.error('[YLW] Renderer capture failed', error));
     }, delay);
 }
-electron_1.app.on('before-quit', () => { quitting = true; uiAutomation?.dispose(); reminders?.dispose(); });
+electron_1.app.on('before-quit', () => { quitting = true; mediaMonitor?.dispose(); uiAutomation?.dispose(); reminders?.dispose(); });
 electron_1.app.on('will-quit', () => electron_1.globalShortcut.unregisterAll());
 function registerIpc() {
     electron_1.ipcMain.handle('settings:get', (event) => { assertTrustedSender(event); return settings.get(); });
@@ -498,6 +504,10 @@ function validateSettingsPatch(input) {
         patch.fileAccessEnabled = value.fileAccessEnabled;
     if (typeof value.browserAutomationEnabled === 'boolean')
         patch.browserAutomationEnabled = value.browserAutomationEnabled;
+    if (typeof value.mediaAwarenessEnabled === 'boolean')
+        patch.mediaAwarenessEnabled = value.mediaAwarenessEnabled;
+    if (typeof value.watchTogetherEnabled === 'boolean')
+        patch.watchTogetherEnabled = value.watchTogetherEnabled;
     if (typeof value.applicationControlEnabled === 'boolean')
         patch.applicationControlEnabled = value.applicationControlEnabled;
     if (typeof value.screenCaptureEnabled === 'boolean')
@@ -576,6 +586,8 @@ function bundledAnimationRoot() {
 }
 function updateSettings(patch) {
     const next = settings.update(patch);
+    if (Object.prototype.hasOwnProperty.call(patch, 'mediaAwarenessEnabled'))
+        mediaMonitor?.refresh();
     companion.setClickThrough(next.clickThrough);
     if (Object.prototype.hasOwnProperty.call(patch, 'autonomousWalking'))
         companion.setAutonomousWalking(next.autonomousWalking);

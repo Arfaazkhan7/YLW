@@ -40,7 +40,7 @@ The application remains under development. No installer or Setup.exe was generat
 | Reminders | Implemented but not fully live tested | A short reminder fired once after store restart in the controlled scheduler test. The Electron desktop notification and voice delivery path has not been observed end to end. |
 | Local voice | Blocked by environment | No configured whisper.cpp executable/model or confirmed microphone result. Speech-to-task routing and local TTS are wired; actual English/Tamil/mixed recognition remains untested. |
 | Long-term conversation memory | Partially implemented | New writes use Electron Windows secure storage when available; legacy plaintext JSON is migrated on read. A separate private fact store now supports review, editing and export; the private store passed an actual Electron Windows protected-storage round trip. |
-| Watch-together and media awareness | Not implemented | No verified playback state or media controls. |
+| Watch-together and media awareness | Partially implemented | Later media increment below documents real isolated Chrome playback, title, pause and resume tests. Broader player support and visual UI testing remain open. |
 | Autonomous context behaviour | Partially implemented | Existing idle and startup routines work; active-window, break suggestion and watch-together behaviour remain open. |
 
 Additional checks: `test:phase6-reminders` passed; Phase 2, Phase 3 and Phase 5B regressions, TypeScript check, and `npm.cmd run build` passed after these changes. No final installer work was performed.
@@ -61,7 +61,7 @@ Explicit `remember that ...`, `what do you remember`, `list memories`, and `forg
 | Local voice | Blocked by environment | No installed offline recognizer/model or confirmed microphone and Tamil voice. Routing and cancellation have regression coverage only. |
 | Reminders | Implemented but not fully live-tested | Controlled short reminder survives restart and fires once. Native notification and spoken delivery are not yet observed in the desktop app. |
 | Private memory | Implemented but not fully live-tested | Encrypted store passed a real Electron Windows protected-storage round trip. Renderer controls, native dialog and readable export still need live interaction checks. |
-| Media awareness and watch-together | Not implemented | No verified media state, title or watch-together response. |
+| Media awareness and watch-together | Partially implemented | Later media increment below documents real isolated Chrome playback and a local opt-in monitor. Full watch-together acceptance remains open. |
 | Autonomous context behaviour | Partially implemented | Startup and idle routines exist. Window-aware comments, break suggestions and user inactivity rules remain open. |
 | Observer visual behaviour | Partially validated | Observer and 25 VRMA assets loaded in the dev renderer. Complete animation and motion visual acceptance has not been performed. |
 | Settings and offline operation | Partially validated | Existing settings and new memory controls compile. Individual live UI and offline acceptance checks remain open. |
@@ -93,3 +93,26 @@ Browser tasks now list, create, select and close tabs in a uniquely identified C
 `test:phase6-browser-tabs` and `test:phase6-browser-tabs-edge` passed against disposable isolated profiles. Each test loaded a controlled localhost page, observed the local destination request, verified the address and expected page title, then listed, opened, selected and closed tabs. The tests used the production `UiAutomationService` and `LocalSkills`, and cleaned their disposable profiles. These are real browser actions; they do not prove existing-profile selection, general public-site availability, YouTube results, or playback. The app's chat and confirmation UI have not yet been exercised end to end for browser commands.
 
 The project is still in development. No installer or Setup.exe was generated. Do not treat the incomplete areas as finished.
+
+## Local media-session and settings increment
+
+Latest validated browser/settings checkpoint: `08cd28f`. The browser test suite was rerun after the checkpoint: isolated Chrome and Edge both passed real navigation and tab list/open/select/close. The Gemini backup setting had a reload bug: schema 10 silently reset an explicitly enabled backup. It now preserves consent for schemas 7 through 10; `test:phase6-settings-electron` verified enable/reload, disable/reload and legacy schema 6 remaining disabled. Neither browser test used the user's normal profile.
+
+Windows' Global System Media Transport Controls API is now reached through a fixed, packaged PowerShell script. The Electron main process invokes only that script with a fixed action, parses bounded JSON, and verifies resulting playback status. Local intent routing recognizes “what's playing”, “pause media” and “resume media”; the existing registry and security engine require a separate opt-in media-awareness permission. The status response names the available application and title locally. It is not sent to Vireonix or Gemini. With no active session, the query reports that honestly.
+
+`test:phase6-media-active` used an isolated Chrome profile and a localhost page serving nearly silent generated WAV audio. The page independently reported that audio was playing. Windows exposed a `Chrome` media session with title `YLW Silent Media Fixture`; the local router and workflow successfully queried its title, paused it, and resumed it, with resulting Windows playback states verified. The local monitor observed actual start, stop and resume transitions. The disposable browser profile was removed after the test. This proves the controlled Chrome fixture only; YouTube and other player compatibility are untested.
+
+Opt-in media monitoring samples the local session conservatively, at 12-second intervals while active and 30 seconds otherwise. It suppresses duplicate events. Watch-together comments are a separate off-by-default preference; they use local metadata only, respect Quiet Mode and active chat/task interaction, and have a ten-minute cooldown. The comments do not claim to understand video content or speak over media. The renderer comment behavior has not been clicked through visually. This monitor uses polling; a persistent WinRT event subscription is not implemented.
+
+`npm.cmd run build` and `npm.cmd run typecheck` passed. Phase 2, Phase 3, Phase 5B, structured memory, reminder and media monitor Node regressions passed. Electron memory, settings, temporary file, controlled window, isolated Chrome and isolated Edge smoke tests passed. `test:phase6-media-electron` passed the no-session IPC and cancellation cases. No installer or Setup.exe was generated.
+
+| Remaining acceptance area | Status and actual evidence |
+| --- | --- |
+| Native UI Automation DLL failure | Intermittent failure not reproduced in 20 isolated Chrome control reads. Architecture, assembly version and UIAutomationCore load were checked; exact missing DLL identity is still unknown. Fresh-process retry is limited to read-only requests. |
+| Browser and YouTube | Real isolated Chrome/Edge tab and local-page navigation passed. Existing profile selection, public YouTube search, channel/video choice and playback verification remain untested or unimplemented. |
+| Media awareness | Implemented and live tested for the isolated Chrome audio fixture: title, status, pause, resume and transition detection. General player support and renderer controls remain unverified. |
+| Watch together | Partially implemented. Local opt-in metadata comments and cooldown exist; actual renderer presentation and broad media scenarios remain untested. |
+| Private memory, reminders, files and windows | Lower-level and controlled Electron tests pass as described above; full chat UI, confirmation dialogs, native notification, export and persistence acceptance remain open. |
+| Local voice | Blocked by absent configured whisper.cpp binary/model and no live microphone or Tamil voice test. No recognition success is claimed. |
+| Autonomous context | Startup and idle routines exist. Active-window awareness, working-session tracking and break suggestions remain open. |
+| Observer visual acceptance and settings | Renderer startup showed Observer and 25 valid VRMA assets in prior checks. Full movement, animation, media comment and every-setting visual acceptance remain open. |

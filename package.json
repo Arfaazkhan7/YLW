@@ -24,6 +24,9 @@
     "test:phase6-memory": "npm run build:main && node scripts/phase6-memory-test.js",
     "test:phase6-memory-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-memory-smoke.cjs",
     "test:phase6-settings-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-settings-electron-smoke.cjs",
+    "test:phase6-media-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-media-electron-smoke.cjs",
+    "test:phase6-media-active": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-media-active-smoke.cjs",
+    "test:phase6-media-monitor": "npm run build:main && node scripts/phase6-media-monitor-test.js",
     "test:phase6-files-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-files-smoke.cjs",
     "test:phase6-windows-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-windows-smoke.cjs",
     "test:phase6-browser-tabs": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-browser-tabs-smoke.cjs",
@@ -72,6 +75,10 @@
       {
         "from": "native/YlwUiAutomation/publish/YlwUiAutomation.exe",
         "to": "native/YlwUiAutomation.exe"
+      },
+      {
+        "from": "assets/scripts/media-session.ps1",
+        "to": "assets/scripts/media-session.ps1"
       }
     ],
     "win": {
