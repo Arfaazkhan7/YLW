@@ -32,6 +32,7 @@ export class LocalIntentRouter {
       return make('application-control', .9, { ...entities, action: /controls?/i.test(lower) ? 'inspect-controls' : 'inspect-foreground' }, false);
     }
     if (/\bfocus\s+(?:the )?(?:current|active) window\b/i.test(lower)) return make('application-control', .86, { ...entities, action: 'focus-window' }, false);
+    if (/\b(?:list|show|find)\b.*\b(?:browser )?profiles?\b|\bbrowser profiles?\b/i.test(lower)) return make('browser-operation', .9, { ...entities, action: 'discover-profiles' }, false);
     if (/\b(browser|website|web site|url|google|search web|tab)\b|website|browser|google la/i.test(lower) || Boolean(entities.website)) return make('browser-operation', .86, { ...entities, action: lower.includes('search') || lower.includes('google') ? 'search-web' : 'open-website' }, false);
     if (/\b(file|folder|directory|document|download|copy|move|rename|delete|remove|create folder|find)\b|கோப்பு|கோப்பை|folder|file thedu|thedu/i.test(lower)) {
       const operation = /\b(find|search|thedu)\b/i.test(lower) || lower.includes('தேடு') ? 'file-search' : 'file-operation';
@@ -58,6 +59,10 @@ function splitSteps(text: string): string[] { return text.split(/\b(?:then|and t
 function commandWord(text: string, words: string[]): string | undefined { return words.find((word) => new RegExp(`\\b${word}\\b`, 'i').test(text)); }
 function extractEntities(text: string): LocalEntities {
   const entities: LocalEntities = {};
+  const browser = text.match(/\b(chrome|edge)\b/i)?.[1]?.toLowerCase();
+  if (browser === 'chrome' || browser === 'edge') entities.browser = browser;
+  const profile = text.match(/\b(?:profile\s+([1-9][0-9]{0,2})|default\s+profile|guest\s+profile)\b/i);
+  if (profile) entities.profileId = profile[1] ? `Profile ${profile[1]}` : /guest/i.test(profile[0]) ? 'Guest Profile' : 'Default';
   const website = text.match(/\b(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+\.[a-z]{2,}(?:\/[^\s]*)?/i)?.[0];
   if (website) entities.website = website;
   const named = text.match(/\b(?:file|folder|app(?:lication)?)\s+(?:named\s+)?["']?([^"'.,]+)["']?/i);

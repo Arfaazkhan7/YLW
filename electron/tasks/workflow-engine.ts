@@ -15,7 +15,10 @@ export class WorkflowEngine {
   }
   async execute(id: unknown, confirmed = false): Promise<LocalTask> {
     const task = typeof id === 'string' ? this.tasks.get(id) : undefined; if (!task) throw new Error('Unknown task.');
+    if (task.status !== 'queued' && task.status !== 'awaiting-confirmation') throw new Error('This task cannot be executed again.');
+    if (this.controllers.has(task.id)) throw new Error('This task is already running.');
     const controller = new AbortController(); this.controllers.set(task.id, controller); task.status = 'running';
+    let timedOut = false;
     try {
       for (const step of task.steps) {
         if (controller.signal.aborted) return this.cancelled(task, step);
@@ -24,7 +27,8 @@ export class WorkflowEngine {
         this.event(task, 'action-requested', decision.reason, step.id);
         if (!decision.allowed) return this.failed(task, step, decision.reason);
         if (decision.requiresConfirmation && !confirmed) { step.status = 'awaiting-confirmation'; task.status = 'awaiting-confirmation'; task.message = decision.reason; return snapshot(task); }
-        const result = await withTimeout(this.skills.execute(step.toolId, step.input, this.settings(), controller.signal), 15_000, controller.signal);
+        const result = await withTimeout(this.skills.execute(step.toolId, step.input, this.settings(), controller.signal), 15_000, controller, () => { timedOut = true; });
+        if (controller.signal.aborted) return this.cancelled(task, step);
         if (!result.verified && !result.partial) return this.failed(task, step, result.message);
         const target = targetDetails(result.data);
         if (target) {
@@ -35,14 +39,15 @@ export class WorkflowEngine {
         task.message = result.message; task.status = result.partial ? 'partial' : 'completed';
       }
       this.event(task, 'task-completed', task.message); return snapshot(task);
-    } catch (error) { return this.failed(task, task.steps.find((step) => step.status === 'running'), error instanceof Error ? error.message : 'Task failed.'); }
+    } catch (error) { const activeStep = task.steps.find((step) => step.status === 'running'); return timedOut ? this.failed(task, activeStep, 'Task step timed out.') : controller.signal.aborted ? this.cancelled(task, activeStep) : this.failed(task, activeStep, error instanceof Error ? error.message : 'Task failed.'); }
     finally { this.controllers.delete(task.id); task.updatedAt = Date.now(); }
   }
   cancel(id: unknown): boolean { if (typeof id !== 'string') return false; const controller = this.controllers.get(id); if (!controller) return false; controller.abort(); return true; }
+  cancelPending(id: unknown): boolean { const task = typeof id === 'string' ? this.tasks.get(id) : undefined; if (!task || (task.status !== 'queued' && task.status !== 'awaiting-confirmation')) return false; this.cancelled(task, task.steps.find((step) => step.status === 'awaiting-confirmation')); return true; }
   cancelAll(): void { this.controllers.forEach((controller) => controller.abort()); }
   get(id: unknown): LocalTask | undefined { return typeof id === 'string' ? this.tasks.get(id) && snapshot(this.tasks.get(id)!) : undefined; }
   private failed(task: LocalTask, step: TaskStep | undefined, message: string): LocalTask { if (step) step.status = 'failed'; task.status = 'failed'; task.message = message; this.event(task, 'task-failed', message, step?.id); return snapshot(task); }
-  private cancelled(task: LocalTask, step: TaskStep): LocalTask { step.status = 'cancelled'; task.status = 'cancelled'; task.message = 'Task cancelled.'; this.event(task, 'task-cancelled', task.message, step.id); return snapshot(task); }
+  private cancelled(task: LocalTask, step?: TaskStep): LocalTask { if (step) step.status = 'cancelled'; task.status = 'cancelled'; task.message = 'Task cancelled.'; this.event(task, 'task-cancelled', task.message, step?.id); return snapshot(task); }
   private event(task: LocalTask, type: TaskEvent['type'], message: string, stepId?: string, targetId?: string, bounds?: TaskEvent['bounds']): void { task.updatedAt = Date.now(); this.emit({ taskId: task.id, type, timestamp: task.updatedAt, stepId, message, targetId, bounds }); }
 }
 function planStep(intent: LocalIntent): TaskStep | undefined {
@@ -52,7 +57,8 @@ function planStep(intent: LocalIntent): TaskStep | undefined {
   else if (intent.kind === 'application-control' && action === 'inspect-controls') { toolId = 'automation.inspect-controls'; }
   else if (intent.kind === 'application-control' && action === 'focus-window') { toolId = 'automation.focus-window'; }
   else if (intent.kind === 'application-control' && action !== 'close' && e.application) { toolId = 'application.open'; input = { application: e.application }; }
-  else if (intent.kind === 'browser-operation' && e.website) { toolId = 'browser.open-public'; input = { url: /^https?:\/\//i.test(e.website) ? e.website : `https://${e.website}` }; }
+  else if (intent.kind === 'browser-operation' && action === 'discover-profiles') { toolId = 'browser.discover-profiles'; }
+  else if (intent.kind === 'browser-operation' && e.website) { toolId = 'browser.open-public'; input = { url: /^https?:\/\//i.test(e.website) ? e.website : `https://${e.website}`, ...(e.browser ? { browser: e.browser } : {}), ...(e.profileId ? { profileId: e.profileId } : {}) }; }
   else if (intent.kind === 'file-search' && e.folder) { toolId = 'file.search'; input = { root: e.folder, query: e.fileName ?? '' }; }
   else if (intent.kind === 'file-operation' && action === 'read' && e.fileName) { toolId = 'file.read-selected'; input = { path: e.fileName }; }
   else if (intent.kind === 'reminder') { toolId = 'reminder.create'; input = { title: e.searchQuery ?? 'YLW reminder' }; }
@@ -73,4 +79,4 @@ function targetDetails(data: unknown): { id: string; bounds?: NonNullable<TaskEv
   return [x, y, width, height].every((entry) => typeof entry === 'number' && Number.isFinite(entry)) ? { id, bounds: { x: x!, y: y!, width: width!, height: height! } } : { id };
 }
 function numberAt(value: Record<string, unknown>, lower: string, upper: string): number | undefined { const candidate = value[lower] ?? value[upper]; return typeof candidate === 'number' ? candidate : undefined; }
-function withTimeout<T>(work: Promise<T>, ms: number, signal: AbortSignal): Promise<T> { return new Promise((resolve, reject) => { const timer = setTimeout(() => reject(new Error('Task step timed out.')), ms); signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('Task cancelled.')); }, { once: true }); work.then((value) => { clearTimeout(timer); resolve(value); }, (error) => { clearTimeout(timer); reject(error); }); }); }
+function withTimeout<T>(work: Promise<T>, ms: number, controller: AbortController, onTimeout: () => void): Promise<T> { return new Promise((resolve, reject) => { const signal = controller.signal; const timer = setTimeout(() => { onTimeout(); controller.abort(); reject(new Error('Task step timed out.')); }, ms); const cancel = () => { clearTimeout(timer); reject(new Error('Task cancelled.')); }; signal.addEventListener('abort', cancel, { once: true }); work.then((value) => { clearTimeout(timer); signal.removeEventListener('abort', cancel); resolve(value); }, (error) => { clearTimeout(timer); signal.removeEventListener('abort', cancel); reject(error); }); }); }

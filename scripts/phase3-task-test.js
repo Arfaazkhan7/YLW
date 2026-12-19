@@ -5,6 +5,10 @@ const path = require('node:path');
 const { RestrictedFilesystemPolicy } = require('../dist-electron/local/filesystem-policy.js');
 const { LocalSkills } = require('../dist-electron/tasks/local-skills.js');
 const { SafeToolRegistry } = require('../dist-electron/local/tool-registry.js');
+const { WorkflowEngine } = require('../dist-electron/tasks/workflow-engine.js');
+const { LocalIntentRouter } = require('../dist-electron/local/intent-router.js');
+const { SecurityEngine } = require('../dist-electron/local/security-engine.js');
+const { discoverBrowserProfiles, isSafeProfileId } = require('../dist-electron/tasks/browser-profiles.js');
 
 (async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ylw-phase3-'));
@@ -22,6 +26,38 @@ const { SafeToolRegistry } = require('../dist-electron/local/tool-registry.js');
     const blocked = await skills.execute('file.read-selected', { path: path.join(root, '..', 'outside.txt') }, settings, controller.signal);
     assert.equal(blocked.verified, false);
     assert.equal(new SafeToolRegistry().validate('shell.exec', {}).tool, undefined);
+    const registry = new SafeToolRegistry();
+    assert.equal(registry.validate('browser.open-public', { url: 'https://example.com', browser: 'chrome', profileId: '../Default' }).tool, undefined);
+    assert.equal(registry.validate('browser.open-public', { url: 'file:///private', browser: 'chrome' }).tool, undefined);
+    assert.equal(isSafeProfileId('Profile 3'), true);
+    assert.equal(isSafeProfileId('../Profile 3'), false);
+    const browserIntent = new LocalIntentRouter().route('Open youtube.com in Chrome profile 3');
+    assert.equal(browserIntent.kind, 'browser-operation');
+    assert.equal(browserIntent.entities.browser, 'chrome');
+    assert.equal(browserIntent.entities.profileId, 'Profile 3');
+    const browserRoot = path.join(root, 'Google', 'Chrome', 'User Data');
+    fs.mkdirSync(path.join(browserRoot, 'Default'), { recursive: true });
+    fs.mkdirSync(path.join(browserRoot, 'Profile 2'), { recursive: true });
+    fs.mkdirSync(path.join(browserRoot, 'Not a profile'), { recursive: true });
+    assert.deepEqual(await discoverBrowserProfiles(root), [
+      { browser: 'chrome', profileId: 'Default' },
+      { browser: 'chrome', profileId: 'Profile 2' },
+    ]);
+    let calls = 0;
+    const workflow = new WorkflowEngine(new SecurityEngine(), {
+      execute: async () => { calls += 1; return { verified: true, message: 'Observed.' }; },
+    }, () => ({ applicationControlEnabled: true }), () => {});
+    const planned = workflow.plan(new LocalIntentRouter().route('inspect active window'));
+    assert.equal((await workflow.execute(planned.id)).status, 'completed');
+    await assert.rejects(() => workflow.execute(planned.id), /cannot be executed again/);
+    assert.equal(calls, 1);
+    const cancelling = new WorkflowEngine(new SecurityEngine(), {
+      execute: (_id, _input, _settings, signal) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })),
+    }, () => ({ applicationControlEnabled: true }), () => {});
+    const pending = cancelling.plan(new LocalIntentRouter().route('inspect active window'));
+    const running = cancelling.execute(pending.id);
+    assert.equal(cancelling.cancel(pending.id), true);
+    assert.equal((await running).status, 'cancelled');
     console.log('Phase 3 local file demonstration: passed');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 })().catch((error) => { console.error(error); process.exit(1); });

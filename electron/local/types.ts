@@ -16,6 +16,8 @@ export type LocalEntities = {
   folder?: string;
   website?: string;
   searchQuery?: string;
+  browser?: 'chrome' | 'edge';
+  profileId?: string;
 };
 
 export type LocalIntent = {

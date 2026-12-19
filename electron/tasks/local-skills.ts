@@ -9,6 +9,7 @@ import type { RestrictedFilesystemPolicy } from '../local/filesystem-policy';
 import type { AppSettings } from '../settings';
 import type { SkillResult } from './types';
 import type { UiAutomationRequest, UiAutomationService } from '../native/uia-service';
+import { discoverBrowserProfiles, isSafeProfileId, type BrowserId } from './browser-profiles';
 
 const APPS: Record<string, { exe: string; paths?: string[] }> = {
   calculator: { exe: 'calc.exe' }, notepad: { exe: 'notepad.exe' }, explorer: { exe: 'explorer.exe' }, 'file explorer': { exe: 'explorer.exe' }, edge: { exe: 'msedge.exe' },
@@ -22,7 +23,8 @@ export class LocalSkills {
     if (signal.aborted) throw new Error('Cancelled.');
     if (id === 'application.open') return this.open(String(input.application), signal);
     if (id === 'application.discover') return this.discover();
-    if (id === 'browser.open-public') return this.url(String(input.url));
+    if (id === 'browser.open-public') return this.url(String(input.url), input.browser, input.profileId, signal);
+    if (id === 'browser.discover-profiles') return this.browserProfiles(signal);
     if (id === 'file.search') return this.search(String(input.root), String(input.query ?? ''), settings, signal);
     if (id === 'file.read-selected') return this.read(String(input.path), settings, signal);
     if (id === 'file.create-folder') return this.folder(String(input.path), settings);
@@ -57,7 +59,24 @@ export class LocalSkills {
   }
   private async discover(): Promise<SkillResult> { const installed = Object.entries(APPS).filter(([, app]) => !app.paths || app.paths.some(existsSync)).map(([name]) => name); return { verified: true, message: `Found ${installed.length} registered applications.`, data: { installed } }; }
   private async open(request: string, signal: AbortSignal): Promise<SkillResult> { const app = APPS[request.trim().toLowerCase()]; if (!app) return { verified: false, message: 'That application is not allow-listed.' }; if (signal.aborted) throw new Error('Cancelled.'); const exe = app.paths?.find(existsSync) ?? app.exe; const started = await new Promise<boolean>((done) => { const child = execFile(exe, [], { windowsHide: true }); child.once('spawn', () => done(true)); child.once('error', () => done(false)); }); return started ? { verified: true, message: `${request} launched.` } : { verified: false, message: `${request} could not be launched.` }; }
-  private async url(value: string): Promise<SkillResult> { const url = new URL(value); if (!['http:', 'https:'].includes(url.protocol)) return { verified: false, message: 'Only HTTP(S) websites are supported.' }; await shell.openExternal(url.toString()); return { verified: false, partial: true, message: 'The URL was handed to the default browser; page load was not verified.' }; }
+  private async browserProfiles(signal: AbortSignal): Promise<SkillResult> {
+    if (signal.aborted) throw new Error('Cancelled.');
+    const profiles = await discoverBrowserProfiles();
+    return { verified: true, message: profiles.length ? `Local browser profiles: ${profiles.map((profile) => `${profile.browser} ${profile.profileId}`).join(', ')}.` : 'No supported local Chrome or Edge profiles were found.', data: { profiles } };
+  }
+  private async url(value: string, requestedBrowser: unknown, requestedProfile: unknown, signal: AbortSignal): Promise<SkillResult> {
+    const url = new URL(value); if (!['http:', 'https:'].includes(url.protocol)) return { verified: false, message: 'Only HTTP(S) websites are supported.' };
+    if (signal.aborted) throw new Error('Cancelled.');
+    if (requestedBrowser === undefined) { await shell.openExternal(url.toString()); return { verified: false, partial: true, message: 'The URL was handed to the default browser; page load was not verified.' }; }
+    if (requestedBrowser !== 'chrome' && requestedBrowser !== 'edge') return { verified: false, message: 'Only Chrome or Edge may be selected explicitly.' };
+    const browser = requestedBrowser as BrowserId;
+    const profiles = await discoverBrowserProfiles();
+    if (requestedProfile !== undefined && (!isSafeProfileId(requestedProfile) || !profiles.some((profile) => profile.browser === browser && profile.profileId === requestedProfile))) return { verified: false, message: 'The requested local browser profile is unavailable.' };
+    const registered = APPS[browser]; const executable = registered.paths?.find(existsSync) ?? registered.exe;
+    const args = [requestedProfile ? `--profile-directory=${requestedProfile}` : '', url.toString()].filter(Boolean);
+    const started = await new Promise<boolean>((done) => { const child = execFile(executable, args, { windowsHide: true }); child.once('spawn', () => done(true)); child.once('error', () => done(false)); });
+    return started ? { verified: false, partial: true, message: `${browser === 'edge' ? 'Edge' : 'Chrome'} was asked to open the public URL; page load was not verified.` } : { verified: false, message: `${browser === 'edge' ? 'Edge' : 'Chrome'} could not be started.` };
+  }
   private async search(root: string, query: string, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> { const allowed = this.policy.evaluate(root, settings.allowedDirectories, 'search'); if (!allowed.allowed || !allowed.canonicalPath) return { verified: false, message: allowed.reason }; const results: string[] = []; await scan(allowed.canonicalPath, query.toLowerCase(), signal, results, 0); return { verified: true, message: `Found ${results.length} local result(s).`, data: { results } }; }
   private async read(value: string, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> { const allowed = this.policy.evaluate(value, settings.allowedDirectories, 'read'); if (!allowed.allowed || !allowed.canonicalPath) return { verified: false, message: allowed.reason }; if (!['.txt', '.md', '.json', '.csv', '.log'].includes(extname(allowed.canonicalPath).toLowerCase())) return { verified: false, message: 'Only approved text formats may be read.' }; if (signal.aborted) throw new Error('Cancelled.'); const info = await stat(allowed.canonicalPath); if (info.size > 1_000_000) return { verified: false, message: 'File exceeds the 1 MB read limit.' }; return { verified: true, message: `Read ${basename(allowed.canonicalPath)} locally.`, data: { content: await readFile(allowed.canonicalPath, 'utf8') } }; }
   private async folder(value: string, settings: AppSettings): Promise<SkillResult> { const allowed = this.policy.evaluate(value, settings.allowedDirectories, 'create'); if (!allowed.allowed || !allowed.canonicalPath) return { verified: false, message: allowed.reason }; await mkdir(allowed.canonicalPath); return { verified: existsSync(allowed.canonicalPath), message: `Created ${basename(allowed.canonicalPath)}.` }; }

@@ -71,6 +71,7 @@ export default function App() {
   const avatarPositionRenderTimer = useRef<number | undefined>();
   const liveWalkStateRef = useRef<WalkState>({ phase: 'IDLE', direction: null, sequence: 0 });
   const activeChatRequest = useRef<string | null>(null);
+  const activeLocalTask = useRef<string | null>(null);
   const speechRef = useRef<LocalSpeechController | null>(null);
   const recorderRef = useRef<PushToTalkRecorder | null>(null);
 
@@ -400,10 +401,11 @@ export default function App() {
       setRecognizerNotice('Transcribing locally…');
       const transcript = await window.ylw.voice.transcribe(wav);
       setChatText(transcript.text); setRecognizerNotice(`Recognized (${transcript.language}): ${transcript.text}`);
+      sendChat(transcript.text);
     } catch (error) { setListening(false); setRecognizerNotice(error instanceof Error ? error.message : 'Local transcription failed.'); }
   };
-  const sendChat = () => {
-    const text = chatText.trim();
+  const sendChat = (recognizedText?: string) => {
+    const text = (recognizedText ?? chatText).trim();
     if (!text || chatBusy) return;
     const id = `chat_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     activeChatRequest.current = id;
@@ -411,12 +413,16 @@ export default function App() {
     setChatBusy(true);
     setChatMessages((previous) => [...previous.slice(-9), { id: `${id}_user`, role: 'user', text }, { id, role: 'assistant', text: '' }]);
     void window.ylw.tasks.plan(text).then(async (task) => {
+      if (activeChatRequest.current !== id) return null;
       if (task.status !== 'unsupported') {
+        activeLocalTask.current = task.id;
         const completed = task.status === 'queued' ? await window.ylw.tasks.execute(task.id) : task;
         return { id, reply: completed.message, emotion: 'curious' as const, intent: 'desktop-task' as const, toolRequest: { kind: 'desktop-task' as const, summary: completed.title, executable: false as const } };
       }
       return window.ylw.ai.chat({ id, text });
     }).then((response) => {
+      activeLocalTask.current = null;
+      if (!response) return;
       if (activeChatRequest.current !== id) return;
       setChatMessages((previous) => previous.map((message) => message.id === id
         ? { ...message, text: message.text || response.reply, response }
@@ -425,6 +431,7 @@ export default function App() {
       setChatBusy(false);
       activeChatRequest.current = null;
     }).catch((error: unknown) => {
+      activeLocalTask.current = null;
       if (activeChatRequest.current !== id) return;
       const textMessage = readableAiError(error);
       setChatMessages((previous) => previous.map((message) => message.id === id
@@ -438,6 +445,8 @@ export default function App() {
     const id = activeChatRequest.current;
     if (!id) return;
     window.ylw.ai.cancel(id);
+    if (activeLocalTask.current) window.ylw.tasks.cancel(activeLocalTask.current);
+    activeLocalTask.current = null;
     activeChatRequest.current = null;
     setChatBusy(false);
     setChatMessages((previous) => previous.map((message) => message.id === id && !message.text
@@ -697,7 +706,7 @@ export default function App() {
               aria-label="Message for YLW"
             />
             <button className={listening ? 'chat-stop' : 'chat-send'} onMouseDown={(event) => event.preventDefault()} onClick={() => void toggleListening()} aria-label={listening ? 'Stop local listening' : 'Start local push-to-talk'}>{listening ? 'Mic…' : 'Mic'}</button>
-            {chatBusy ? <button className="chat-stop" onMouseDown={(event) => event.preventDefault()} onClick={cancelChat}>Stop</button> : <button className="chat-send" onMouseDown={(event) => event.preventDefault()} onClick={sendChat} disabled={!chatText.trim()}>Send</button>}
+            {chatBusy ? <button className="chat-stop" onMouseDown={(event) => event.preventDefault()} onClick={cancelChat}>Stop</button> : <button className="chat-send" onMouseDown={(event) => event.preventDefault()} onClick={() => sendChat()} disabled={!chatText.trim()}>Send</button>}
           </div>
         </section>
       )}

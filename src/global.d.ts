@@ -40,7 +40,7 @@ declare global {
       privacy: { chooseDirectory: () => Promise<string | null>; };
       tasks: {
         plan: (text: string) => Promise<YlwTask>;
-        execute: (id: string, confirmed?: boolean) => Promise<YlwTask>;
+        execute: (id: string) => Promise<YlwTask>;
         cancel: (id: string) => void;
         get: (id: string) => Promise<YlwTask | null>;
         onEvent: (listener: (event: YlwTaskEvent) => void) => () => void;

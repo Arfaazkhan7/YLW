@@ -45,7 +45,7 @@ const api = {
     },
     tasks: {
         plan: (text) => electron_1.ipcRenderer.invoke('task:plan', text),
-        execute: (id, confirmed = false) => electron_1.ipcRenderer.invoke('task:execute', id, confirmed),
+        execute: (id) => electron_1.ipcRenderer.invoke('task:execute', id),
         cancel: (id) => electron_1.ipcRenderer.send('task:cancel', id),
         get: (id) => electron_1.ipcRenderer.invoke('task:get', id),
         onEvent: (listener) => { const callback = (_event, value) => listener(value); electron_1.ipcRenderer.on('task:event', callback); return () => electron_1.ipcRenderer.removeListener('task:event', callback); },

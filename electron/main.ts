@@ -47,6 +47,7 @@ let localRecognizer: LocalRecognizer;
 let recognitionController: AbortController | undefined;
 let registeredPushToTalkShortcut: string | undefined;
 let uiAutomation: UiAutomationService;
+const pendingTaskConfirmations = new Set<string>();
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
@@ -315,8 +316,33 @@ function registerIpc(): void {
     return filesystemPolicy.evaluate(path, settings.get().allowedDirectories, allowedOperation);
   });
   ipcMain.handle('task:plan', (event, text: unknown) => { assertTrustedSender(event); return workflowEngine.plan(localRouter.route(text)); });
-  ipcMain.handle('task:execute', (event, id: unknown, confirmed: unknown) => { assertTrustedSender(event); return workflowEngine.execute(id, confirmed === true); });
-  ipcMain.on('task:cancel', (event, id: unknown) => { if (isTrustedSender(event)) workflowEngine.cancel(id); });
+  ipcMain.handle('task:execute', async (event, id: unknown) => {
+    assertTrustedSender(event);
+    if (typeof id !== 'string' || pendingTaskConfirmations.has(id)) throw new Error('This task is already awaiting a confirmation.');
+    const result = await workflowEngine.execute(id);
+    if (result.status !== 'awaiting-confirmation') return result;
+    const step = result.steps.find((item) => item.status === 'awaiting-confirmation');
+    if (!step) return result;
+    pendingTaskConfirmations.add(result.id);
+    const owner = companion.get();
+    const options = {
+      type: 'warning' as const,
+      title: 'Confirm local action',
+      message: `Allow YLW to perform ${step.toolId}?`,
+      detail: 'This action affects your computer. Review the requested action before continuing.',
+      buttons: ['Cancel', 'Allow once'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    };
+    try {
+      const choice = owner ? await dialog.showMessageBox(owner, options) : await dialog.showMessageBox(options);
+      if (choice.response !== 1) { workflowEngine.cancelPending(result.id); return workflowEngine.get(result.id) ?? result; }
+      if (workflowEngine.get(result.id)?.status !== 'awaiting-confirmation') return workflowEngine.get(result.id) ?? result;
+      return workflowEngine.execute(result.id, true);
+    } finally { pendingTaskConfirmations.delete(result.id); }
+  });
+  ipcMain.on('task:cancel', (event, id: unknown) => { if (isTrustedSender(event)) { if (!workflowEngine.cancel(id)) workflowEngine.cancelPending(id); } });
   ipcMain.handle('task:get', (event, id: unknown) => { assertTrustedSender(event); return workflowEngine.get(id) ?? null; });
   ipcMain.handle('voice:recognizer-status', (event) => { assertTrustedSender(event); return localRecognizer.status(settings.get()); });
   ipcMain.handle('voice:choose-whisper-executable', async (event) => { assertTrustedSender(event); const options = { title: 'Select whisper.cpp executable', properties: ['openFile'] as Array<'openFile'>, filters: [{ name: 'Executable', extensions: ['exe'] }] }; const owner = companion.get(); const result = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options); return result.canceled ? null : result.filePaths[0] ?? null; });
