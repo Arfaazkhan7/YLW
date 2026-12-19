@@ -47,7 +47,7 @@ Additional checks: `test:phase6-reminders` passed; Phase 2, Phase 3 and Phase 5B
 
 ## Structured private memory increment
 
-Checkpoint before this increment: `95a33c3`. The current changes add a separate structured private memory store under Electron user data. The store uses Electron `safeStorage` on Windows and refuses reads or writes when protected storage is unavailable. It retains at most 100 user-approved facts and writes ciphertext atomically. Existing encrypted conversation history remains separate and is never supplied as cloud context.
+Checkpoint before this increment: `95a33c3`. Latest validated functional checkpoint: `35c5fb7`. The current changes add a separate structured private memory store under Electron user data. The store uses Electron `safeStorage` on Windows and refuses reads or writes when protected storage is unavailable. It retains at most 100 user-approved facts and writes ciphertext atomically. Existing encrypted conversation history remains separate and is never supplied as cloud context.
 
 Explicit `remember that ...`, `what do you remember`, `list memories`, and `forget memory <ID>` chat commands are handled locally before task planning or cloud chat. The local intent router also blocks these phrases from cloud fallback. The AI settings panel now has review, add, edit, individual delete, confirmed clear-all, and user-selected readable JSON export controls. The exported file is intentionally unencrypted, so the user chooses its destination in a native save dialog.
 
@@ -65,5 +65,7 @@ Explicit `remember that ...`, `what do you remember`, `list memories`, and `forg
 | Autonomous context behaviour | Partially implemented | Startup and idle routines exist. Window-aware comments, break suggestions and user inactivity rules remain open. |
 | Observer visual behaviour | Partially validated | Observer and 25 VRMA assets loaded in the dev renderer. Complete animation and motion visual acceptance has not been performed. |
 | Settings and offline operation | Partially validated | Existing settings and new memory controls compile. Individual live UI and offline acceptance checks remain open. |
+
+After checkpoint `35c5fb7`, `npm.cmd run dev` restarted successfully. Electron reported Observer VRM 0.x, 25 valid VRMA assets, zero animation registry issues and a ready renderer scene. Existing VRM look-at/proxy and development CSP warnings remain. The private-memory buttons and dialogs were not exercised visually in this startup check.
 
 The project is still in development. No installer or Setup.exe was generated. Do not treat the incomplete areas as finished.
