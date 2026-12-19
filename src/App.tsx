@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AvatarStage } from './avatar/AvatarStage';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AvatarStage, type AvatarAnimationCommand } from './avatar/AvatarStage';
 
 export default function App() {
   const [settings, setSettings] = useState<YlwSettings | null>(null);
   const [hovered, setHovered] = useState(false);
-  const [reaction, setReaction] = useState(0);
   const [message, setMessage] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [animationPanelOpen, setAnimationPanelOpen] = useState(false);
+  const [animations, setAnimations] = useState<YlwAnimationAsset[]>([]);
+  const [animationCommand, setAnimationCommand] = useState<AvatarAnimationCommand | null>(null);
   const [avatarRevision, setAvatarRevision] = useState(0);
   const [walkState, setWalkState] = useState<WalkState>({ phase: 'IDLE', direction: null, sequence: 0 });
+  const idleAnimationIds = useMemo(() => animations.filter((animation) => animation.category === 'idle').map((animation) => animation.id), [animations]);
+  const animationIds = useMemo(() => animations.map((animation) => animation.id), [animations]);
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const clearMessage = useRef<number | undefined>();
 
@@ -21,16 +25,26 @@ export default function App() {
     clearMessage.current = window.setTimeout(() => setMessage(''), 2600);
   }, []);
   const avatarError = useCallback((error: string) => say(error), [say]);
+  const issueAnimation = useCallback((kind: AvatarAnimationCommand['kind'], id?: string, loop = false) => {
+    setAnimationCommand((previous) => kind === 'play' && id
+      ? { token: (previous?.token ?? 0) + 1, kind, id, loop }
+      : { token: (previous?.token ?? 0) + 1, kind } as AvatarAnimationCommand);
+  }, []);
 
   useEffect(() => {
     refreshSettings();
+    void window.ylw.animations.list().then(setAnimations).catch(() => say('Animation library could not be read.'));
     const stopSettings = window.ylw.onSettingsChanged(refreshSettings);
     const stopAvatar = window.ylw.onAvatarChanged(() => {
       refreshSettings();
       setAvatarRevision((revision) => revision + 1);
     });
-    const stopGreeting = window.ylw.onGreeting(say);
+    const stopGreeting = window.ylw.onGreeting((greeting) => {
+      say(greeting);
+      issueAnimation('play', 'greetings/wave.vrma');
+    });
     const stopOpenSettings = window.ylw.onOpenSettings(() => setSettingsOpen(true));
+    const stopOpenAnimationPanel = window.ylw.onOpenAnimationPanel(() => setAnimationPanelOpen(true));
     const stopWalkState = window.ylw.onWalkState(setWalkState);
     void window.ylw.window.getWalkState().then(setWalkState);
     return () => {
@@ -38,15 +52,25 @@ export default function App() {
       stopAvatar();
       stopGreeting();
       stopOpenSettings();
+      stopOpenAnimationPanel();
       stopWalkState();
       window.clearTimeout(clearMessage.current);
     };
-  }, [refreshSettings, say]);
+  }, [issueAnimation, refreshSettings, say]);
 
   useEffect(() => {
     window.ylw.window.setDragging(settingsOpen);
     return () => window.ylw.window.setDragging(false);
   }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!settings?.autonomousWalking || !animations.length || hovered) return;
+    const choices = ['moves/sit-down.vrma', 'reaction/thinking.vrma', 'reaction/nod-yes.vrma'];
+    const timer = window.setTimeout(() => {
+      issueAnimation('play', choices[Math.floor(Math.random() * choices.length)]);
+    }, 48000 + Math.random() * 42000);
+    return () => window.clearTimeout(timer);
+  }, [animations.length, hovered, issueAnimation, settings?.autonomousWalking]);
 
   const pointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (settings?.clickThrough) return;
@@ -71,7 +95,8 @@ export default function App() {
     drag.current = null;
     window.ylw.window.setDragging(false);
     if (active && !active.moved) {
-      setReaction((count) => count + 1);
+      const gestures = ['reaction/clap.vrma', 'greetings/wave.vrma', 'reaction/nod-yes.vrma'];
+      issueAnimation('play', gestures[Math.floor(Math.random() * gestures.length)]);
       say('Hi! ✦');
     }
   };
@@ -110,8 +135,10 @@ export default function App() {
         avatarUrl={activeAvatarUrl}
         scale={settings.avatarScale}
         hovered={hovered}
-        reaction={reaction}
         walkState={walkState}
+        idleAnimationIds={idleAnimationIds}
+        animationIds={animationIds}
+        animationCommand={animationCommand}
         onAvatarError={avatarError}
       />
       {!settings.clickThrough && hovered && (
@@ -125,14 +152,40 @@ export default function App() {
         <section className="settings-popover" onPointerDown={(event) => event.stopPropagation()} aria-label="YLW settings">
           <div className="settings-heading"><span>YLW</span><button aria-label="Close settings" onClick={() => setSettingsOpen(false)}>×</button></div>
           <label><input type="checkbox" checked={settings.clickThrough} onChange={(event) => updateSettings({ clickThrough: event.target.checked })} /> Click-through mode</label>
-          <label><input type="checkbox" checked={settings.autonomousWalking} onChange={(event) => updateSettings({ autonomousWalking: event.target.checked })} /> Autonomous walking</label>
+          <label><input type="checkbox" checked={settings.autonomousWalking} onChange={(event) => updateSettings({ autonomousWalking: event.target.checked })} /> Autonomous behaviour</label>
           <label><input type="checkbox" checked={settings.startWithWindows} onChange={(event) => updateSettings({ startWithWindows: event.target.checked })} /> Start with Windows</label>
           <div className="settings-row">
             <button onClick={importVrm}>Import VRM</button>
-            <button onClick={() => { void window.ylw.avatar.restoreOriginal(); }}>Bundled YLW</button>
+            <button onClick={() => { void window.ylw.avatar.restoreOriginal(); }}>Observer</button>
+            <button onClick={() => setAnimationPanelOpen(true)}>Animations</button>
           </div>
           <button className="text-button" onClick={() => { window.ylw.window.setDragging(false); window.ylw.window.hide(); setSettingsOpen(false); }}>Hide YLW</button>
           <p>Use <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Y</kbd> to leave click-through mode.</p>
+        </section>
+      )}
+      {animationPanelOpen && (
+        <section className="animation-popover" onPointerDown={(event) => event.stopPropagation()} aria-label="Animation test panel">
+          <div className="settings-heading"><span>Animation tests</span><button aria-label="Close animation tests" onClick={() => setAnimationPanelOpen(false)}>Ã—</button></div>
+          <div className="animation-controls">
+            <button onClick={() => issueAnimation('pause')}>Pause / resume</button>
+            <button onClick={() => issueAnimation('stop')}>Return to idle</button>
+          </div>
+          <div className="animation-controls">
+            <button onClick={() => window.ylw.window.testWalk('LEFT')}>Walk left</button>
+            <button onClick={() => window.ylw.window.testWalk('RIGHT')}>Walk right</button>
+          </div>
+          <label><input type="checkbox" checked={settings.autonomousWalking} onChange={(event) => updateSettings({ autonomousWalking: event.target.checked })} /> Autonomous behaviour</label>
+          <div className="animation-list">
+            {(['greetings', 'idle', 'moves', 'reaction', 'dance'] as const).map((category) => {
+              const clips = animations.filter((animation) => animation.category === category);
+              return clips.length ? <div className="animation-category" key={category}>
+                <strong>{category}</strong>
+                {clips.map((animation) => <button key={animation.id} onClick={() => issueAnimation('play', animation.id, animation.category === 'idle')}>
+                  <span>{animation.name}</span><small>{animation.duration === null ? 'duration unavailable' : `${animation.duration.toFixed(2)} s`}</small>
+                </button>)}
+              </div> : null;
+            })}
+          </div>
         </section>
       )}
     </main>

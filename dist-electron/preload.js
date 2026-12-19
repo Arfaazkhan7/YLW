@@ -13,9 +13,13 @@ const api = {
         ready: () => electron_1.ipcRenderer.send('avatar:ready'),
         turnComplete: (sequence) => electron_1.ipcRenderer.send('avatar:turn-complete', sequence),
     },
+    animations: {
+        list: () => electron_1.ipcRenderer.invoke('animations:list'),
+    },
     window: {
         moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),
         setDragging: (active) => electron_1.ipcRenderer.send('window:drag-state', active),
+        testWalk: (direction) => electron_1.ipcRenderer.send('window:test-walk', direction),
         getWalkState: () => electron_1.ipcRenderer.invoke('window:get-walk-state'),
         showContextMenu: () => electron_1.ipcRenderer.send('window:show-context-menu'),
         hide: () => electron_1.ipcRenderer.send('window:hide'),
@@ -39,6 +43,11 @@ const api = {
         const callback = () => listener();
         electron_1.ipcRenderer.on('settings:open', callback);
         return () => electron_1.ipcRenderer.removeListener('settings:open', callback);
+    },
+    onOpenAnimationPanel: (listener) => {
+        const callback = () => listener();
+        electron_1.ipcRenderer.on('animations:open', callback);
+        return () => electron_1.ipcRenderer.removeListener('animations:open', callback);
     },
     onWalkState: (listener) => {
         const callback = (_event, state) => listener(state);

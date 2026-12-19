@@ -3,8 +3,13 @@ import type { AppSettings, SettingsStore } from './settings';
 
 const WINDOW_WIDTH = 360;
 const WINDOW_HEIGHT = 485;
+// The downloaded walk clip is 1.167 s long. Advancing the window 84 logical
+// pixels per complete stride keeps desktop movement in step with the gait.
+const WALK_CYCLE_SECONDS = 1.167;
+const WALK_PIXELS_PER_CYCLE = 84;
+const WALK_PIXELS_PER_SECOND = WALK_PIXELS_PER_CYCLE / WALK_CYCLE_SECONDS;
 export type WalkDirection = 'LEFT' | 'RIGHT';
-export type WalkPhase = 'IDLE' | 'TURNING' | 'WALKING';
+export type WalkPhase = 'IDLE' | 'TURNING' | 'WALKING' | 'STOPPING';
 export interface AutonomousWalkState {
   phase: WalkPhase;
   direction: WalkDirection | null;
@@ -15,9 +20,11 @@ export class CompanionWindow {
   private window: BrowserWindow | null = null;
   private autoTimer: NodeJS.Timeout | undefined;
   private autoStartTimer: NodeJS.Timeout | undefined;
+  private autoStopTimer: NodeJS.Timeout | undefined;
   private autoDestination: number | undefined;
   private autoPaused = false;
   private movingAutomatically = false;
+  private previousAutoStep = 0;
   private walkState: AutonomousWalkState = { phase: 'IDLE', direction: null, sequence: 0 };
 
   constructor(
@@ -82,6 +89,7 @@ export class CompanionWindow {
     // Movement only begins after the renderer has reported that the full-body
     // root turn has reached its destination-facing quaternion.
     this.emitWalkState('WALKING', this.walkState.direction, true);
+    this.previousAutoStep = Date.now();
     this.autoTimer = setInterval(() => this.advanceAutonomousWalk(), 16);
   }
 
@@ -127,6 +135,20 @@ export class CompanionWindow {
     };
     this.window.setBounds(bounds);
     this.persistBounds();
+  }
+
+  /** A short deterministic route used by the renderer's animation test panel. */
+  testWalk(direction: WalkDirection): void {
+    if (!this.window || this.autoPaused || !this.window.isVisible()) return;
+    this.stopAutonomousWalking();
+    const current = this.window.getBounds();
+    const area = screen.getDisplayNearestPoint({ x: current.x + current.width / 2, y: current.y + current.height / 2 }).workArea;
+    const minimum = area.x + 12;
+    const maximum = area.x + area.width - current.width - 12;
+    const distance = Math.min(240, direction === 'LEFT' ? current.x - minimum : maximum - current.x);
+    if (distance < 8) return;
+    this.autoDestination = current.x + (direction === 'LEFT' ? -distance : distance);
+    this.emitWalkState('TURNING', direction);
   }
 
   setClickThrough(enabled: boolean): void {
@@ -179,7 +201,10 @@ export class CompanionWindow {
     }
     const current = this.window.getBounds();
     const direction = this.autoDestination < current.x ? -1 : 1;
-    const nextX = current.x + direction * 1.15;
+    const now = Date.now();
+    const elapsed = Math.min(0.08, Math.max(0.001, (now - this.previousAutoStep) / 1000));
+    this.previousAutoStep = now;
+    const nextX = current.x + direction * WALK_PIXELS_PER_SECOND * elapsed;
     const arrived = direction < 0 ? nextX <= this.autoDestination : nextX >= this.autoDestination;
     const area = screen.getDisplayNearestPoint({ x: current.x + current.width / 2, y: current.y + current.height / 2 }).workArea;
     this.movingAutomatically = true;
@@ -196,17 +221,27 @@ export class CompanionWindow {
     if (this.autoTimer) clearInterval(this.autoTimer);
     this.autoTimer = undefined;
     this.autoDestination = undefined;
-    this.emitWalkState('IDLE', null);
-    this.persistBounds();
-    this.scheduleNextWalk();
+    this.previousAutoStep = 0;
+    const direction = this.walkState.direction;
+    this.emitWalkState('STOPPING', direction);
+    this.autoStopTimer = setTimeout(() => {
+      this.autoStopTimer = undefined;
+      if (this.autoPaused || !this.window?.isVisible()) return;
+      this.emitWalkState('IDLE', null);
+      this.persistBounds();
+      this.scheduleNextWalk();
+    }, 240);
   }
 
   private stopAutonomousWalking(): void {
     if (this.autoTimer) clearInterval(this.autoTimer);
     if (this.autoStartTimer) clearTimeout(this.autoStartTimer);
+    if (this.autoStopTimer) clearTimeout(this.autoStopTimer);
     this.autoTimer = undefined;
     this.autoStartTimer = undefined;
+    this.autoStopTimer = undefined;
     this.autoDestination = undefined;
+    this.previousAutoStep = 0;
     if (this.walkState.phase !== 'IDLE') this.emitWalkState('IDLE', null);
   }
 

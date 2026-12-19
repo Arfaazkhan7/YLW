@@ -2,10 +2,10 @@ import { app } from 'electron';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-export type AvatarKind = 'built-in' | 'vrm';
+export type AvatarKind = 'observer' | 'vrm';
 
 export interface AppSettings {
-  schemaVersion: 1;
+  schemaVersion: 2;
   avatarKind: AvatarKind;
   avatarPath?: string;
   clickThrough: boolean;
@@ -16,8 +16,8 @@ export interface AppSettings {
 }
 
 const defaults: AppSettings = {
-  schemaVersion: 1,
-  avatarKind: 'built-in',
+  schemaVersion: 2,
+  avatarKind: 'observer',
   clickThrough: false,
   autonomousWalking: true,
   avatarScale: 1,
@@ -42,15 +42,15 @@ export class SettingsStore {
     const next: AppSettings = {
       ...this.value,
       ...patch,
-      schemaVersion: 1,
+      schemaVersion: 2,
     };
 
     next.avatarScale = clamp(Number(next.avatarScale) || 1, 0.7, 1.35);
     next.clickThrough = Boolean(next.clickThrough);
     next.autonomousWalking = Boolean(next.autonomousWalking);
     next.startWithWindows = Boolean(next.startWithWindows);
-    next.avatarKind = next.avatarKind === 'vrm' && next.avatarPath ? 'vrm' : 'built-in';
-    if (next.avatarKind === 'built-in') delete next.avatarPath;
+    next.avatarKind = next.avatarKind === 'vrm' && next.avatarPath ? 'vrm' : 'observer';
+    if (next.avatarKind === 'observer') delete next.avatarPath;
     if (next.lastBounds && !isValidBounds(next.lastBounds)) delete next.lastBounds;
 
     this.value = next;
@@ -69,16 +69,21 @@ export class SettingsStore {
   }
 
   private sanitise(value: Partial<AppSettings>): AppSettings {
+    // Schema 1 pointed at the manually reconstructed YLW avatar, including
+    // user selections persisted while that experiment was active. The model
+    // files remain untouched, but the first Observer release deliberately
+    // starts from the new bundled asset instead of silently reviving either.
+    const isLegacySettings = value.schemaVersion !== 2;
     return {
       ...defaults,
-      avatarKind: value.avatarKind === 'vrm' && typeof value.avatarPath === 'string' ? 'vrm' : 'built-in',
-      avatarPath: typeof value.avatarPath === 'string' ? value.avatarPath : undefined,
+      avatarKind: !isLegacySettings && value.avatarKind === 'vrm' && typeof value.avatarPath === 'string' ? 'vrm' : 'observer',
+      avatarPath: !isLegacySettings && typeof value.avatarPath === 'string' ? value.avatarPath : undefined,
       clickThrough: Boolean(value.clickThrough),
-      autonomousWalking: value.autonomousWalking !== false,
+      autonomousWalking: Boolean(value.autonomousWalking),
       avatarScale: clamp(Number(value.avatarScale) || 1, 0.7, 1.35),
       startWithWindows: Boolean(value.startWithWindows),
       lastBounds: value.lastBounds && isValidBounds(value.lastBounds) ? value.lastBounds : undefined,
-      schemaVersion: 1,
+      schemaVersion: 2,
     };
   }
 

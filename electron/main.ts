@@ -13,6 +13,7 @@ import {
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createAnimationRegistry, inspectVrm, type AnimationRegistry } from './animation-registry';
 import { SettingsStore } from './settings';
 import { CompanionWindow } from './window-manager';
 
@@ -21,6 +22,7 @@ let companion: CompanionWindow;
 let tray: Tray | null = null;
 let quitting = false;
 let developmentUrl: string | undefined;
+let animationRegistry: AnimationRegistry;
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 
@@ -30,6 +32,16 @@ const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'ylw-avatar',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+  {
+    scheme: 'ylw-animation',
     privileges: {
       standard: true,
       secure: true,
@@ -51,6 +63,17 @@ app.on('second-instance', () => {
 
 app.whenReady().then(() => {
   settings = new SettingsStore();
+  animationRegistry = createAnimationRegistry(bundledAnimationRoot());
+  const observer = bundledAvatarPath();
+  try {
+    if (!observer) throw new Error('Observer.vrm is missing.');
+    const details = inspectVrm(observer);
+    console.info(`[YLW] Bundled Observer asset: VRM ${details.version}${details.name ? ` (${details.name})` : ''}.`);
+  } catch (error) {
+    console.error('[YLW] Bundled Observer asset is invalid.', error);
+  }
+  console.info(`[YLW] Animation registry: ${animationRegistry.animations.length} valid VRMA file(s), ${animationRegistry.issues.length} issue(s).`);
+  animationRegistry.issues.forEach((issue) => console.warn(`[YLW] Animation asset issue: ${issue.path}: ${issue.message}`));
   protocol.handle('ylw-avatar', (request) => {
     const requestUrl = new URL(request.url);
     if (requestUrl.hostname !== 'active') {
@@ -61,14 +84,25 @@ app.whenReady().then(() => {
     console.info(`[YLW] Serving active VRM: ${avatar}`);
     return net.fetch(pathToFileURL(avatar).toString());
   });
+  protocol.handle('ylw-animation', (request) => {
+    const requestUrl = new URL(request.url);
+    if (requestUrl.hostname !== 'asset') return new Response('Unknown YLW animation resource', { status: 404 });
+    const id = requestUrl.searchParams.get('id');
+    const animation = id ? animationRegistry.getPath(id) : undefined;
+    if (!animation) return new Response('Animation asset is unavailable', { status: 404 });
+    return net.fetch(pathToFileURL(animation).toString());
+  });
 
   companion = new CompanionWindow(settings, (state) => {
     if (isDevelopment) console.info(`[YLW] Autonomous walking state: ${state.phase} ${state.direction ?? ''} #${state.sequence}`);
     companion?.get()?.webContents.send('companion:walk-state', state);
   });
-  const url = isDevelopment
+  const baseUrl = isDevelopment
     ? process.env.VITE_DEV_SERVER_URL!
     : pathToFileURL(join(__dirname, '..', 'dist-renderer', 'index.html')).toString();
+  const url = isDevelopment && process.env.YLW_ANIMATION_TEST === '1'
+    ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}animationTest=1`
+    : baseUrl;
   developmentUrl = url;
   const window = companion.create(url);
   if (isDevelopment) {
@@ -140,8 +174,12 @@ function registerIpc(): void {
   });
   ipcMain.on('window:hide', () => companion.hide());
   ipcMain.on('window:show-context-menu', () => showContextMenu());
+  ipcMain.on('window:test-walk', (_event, direction: unknown) => {
+    if (direction === 'LEFT' || direction === 'RIGHT') companion.testWalk(direction);
+  });
   ipcMain.handle('window:get-walk-state', () => companion.getWalkState());
   ipcMain.handle('avatar:get-url', () => (activeAvatarPath() ? 'ylw-avatar://active' : null));
+  ipcMain.handle('animations:list', () => animationRegistry.animations);
   ipcMain.on('avatar:ready', () => {
     const window = companion.get();
     if (window) window.webContents.send('companion:walk-state', companion.getWalkState());
@@ -151,7 +189,7 @@ function registerIpc(): void {
     if (typeof sequence === 'number' && Number.isInteger(sequence)) companion.confirmTurn(sequence);
   });
   ipcMain.handle('avatar:restore-original', () => {
-    updateSettings({ avatarKind: 'built-in', avatarPath: undefined });
+    updateSettings({ avatarKind: 'observer', avatarPath: undefined });
     companion.get()?.webContents.send('avatar:changed');
     return { ok: true };
   });
@@ -179,9 +217,15 @@ function activeAvatarPath(): string | undefined {
 
 function bundledAvatarPath(): string | undefined {
   const path = app.isPackaged
-    ? join(process.resourcesPath, 'assets', 'avatar', 'YLW.vrm')
-    : join(app.getAppPath(), 'assets', 'avatar', 'YLW.vrm');
+    ? join(process.resourcesPath, 'assets', 'avatar', 'Observer.vrm')
+    : join(app.getAppPath(), 'assets', 'avatar', 'Observer.vrm');
   return existsSync(path) ? path : undefined;
+}
+
+function bundledAnimationRoot(): string {
+  return app.isPackaged
+    ? join(process.resourcesPath, 'assets', 'animations')
+    : join(app.getAppPath(), 'assets', 'animations');
 }
 
 function updateSettings(patch: Record<string, unknown>) {
@@ -257,7 +301,7 @@ function rebuildTrayMenu(): void {
       click: () => updateSettings({ clickThrough: !settings.get().clickThrough }),
     },
     {
-      label: 'Autonomous walking', type: 'checkbox', checked: current.autonomousWalking,
+      label: 'Autonomous behaviour', type: 'checkbox', checked: current.autonomousWalking,
       click: () => updateSettings({ autonomousWalking: !settings.get().autonomousWalking }),
     },
     {
@@ -267,9 +311,10 @@ function rebuildTrayMenu(): void {
         { label: 'Large', type: 'radio', checked: current.avatarScale === 1.2, click: () => updateSettings({ avatarScale: 1.2 }) },
       ],
     },
+    { label: 'Animation test panel', click: () => openAnimationPanel() },
     { type: 'separator' },
     { label: 'Import custom VRM…', click: () => void importAvatar() },
-    { label: 'Use bundled YLW', click: () => { updateSettings({ avatarKind: 'built-in', avatarPath: undefined }); companion.get()?.webContents.send('avatar:changed'); } },
+    { label: 'Use bundled Observer', click: () => { updateSettings({ avatarKind: 'observer', avatarPath: undefined }); companion.get()?.webContents.send('avatar:changed'); } },
     { label: 'Reset position', click: () => companion.resetPosition() },
     {
       label: 'Start with Windows', type: 'checkbox', checked: current.startWithWindows,
@@ -300,4 +345,9 @@ function showContextMenu(): void {
 function openSettings(): void {
   companion.show();
   companion.get()?.webContents.send('settings:open');
+}
+
+function openAnimationPanel(): void {
+  companion.show();
+  companion.get()?.webContents.send('animations:open');
 }

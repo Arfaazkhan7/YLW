@@ -12,9 +12,13 @@ const api = {
     ready: () => ipcRenderer.send('avatar:ready'),
     turnComplete: (sequence: number) => ipcRenderer.send('avatar:turn-complete', sequence),
   },
+  animations: {
+    list: () => ipcRenderer.invoke('animations:list'),
+  },
   window: {
     moveBy: (x: number, y: number) => ipcRenderer.send('window:move-by', x, y),
     setDragging: (active: boolean) => ipcRenderer.send('window:drag-state', active),
+    testWalk: (direction: 'LEFT' | 'RIGHT') => ipcRenderer.send('window:test-walk', direction),
     getWalkState: () => ipcRenderer.invoke('window:get-walk-state'),
     showContextMenu: () => ipcRenderer.send('window:show-context-menu'),
     hide: () => ipcRenderer.send('window:hide'),
@@ -38,6 +42,11 @@ const api = {
     const callback = () => listener();
     ipcRenderer.on('settings:open', callback);
     return () => ipcRenderer.removeListener('settings:open', callback);
+  },
+  onOpenAnimationPanel: (listener: () => void) => {
+    const callback = () => listener();
+    ipcRenderer.on('animations:open', callback);
+    return () => ipcRenderer.removeListener('animations:open', callback);
   },
   onWalkState: (listener: (state: unknown) => void) => {
     const callback = (_event: Electron.IpcRendererEvent, state: unknown) => listener(state);
