@@ -16,6 +16,7 @@ const workflow_engine_1 = require("./tasks/workflow-engine");
 const coordinate_engine_1 = require("./spatial/coordinate-engine");
 const interaction_controller_1 = require("./spatial/interaction-controller");
 const local_recognizer_1 = require("./voice/local-recognizer");
+const uia_service_1 = require("./native/uia-service");
 const settings_1 = require("./settings");
 const window_manager_1 = require("./window-manager");
 let settings;
@@ -35,6 +36,7 @@ let interactionController;
 let localRecognizer;
 let recognitionController;
 let registeredPushToTalkShortcut;
+let uiAutomation;
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
 // Three.js loads the VRM with fetch/XHR, so this scheme must be declared before
@@ -76,7 +78,8 @@ electron_1.app.whenReady().then(() => {
     localRouter = new intent_router_1.LocalIntentRouter();
     securityEngine = new security_engine_1.SecurityEngine();
     filesystemPolicy = new filesystem_policy_1.RestrictedFilesystemPolicy();
-    workflowEngine = new workflow_engine_1.WorkflowEngine(securityEngine, new local_skills_1.LocalSkills(filesystemPolicy), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
+    uiAutomation = new uia_service_1.UiAutomationService();
+    workflowEngine = new workflow_engine_1.WorkflowEngine(securityEngine, new local_skills_1.LocalSkills(filesystemPolicy, uiAutomation), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
     spatial = new coordinate_engine_1.SpatialCoordinateEngine();
     interactionController = new interaction_controller_1.LocalInteractionController(spatial, (state) => companion?.get()?.webContents.send('spatial:state', state));
     localRecognizer = new local_recognizer_1.LocalRecognizer();
@@ -210,7 +213,7 @@ function captureDevelopmentRenderer(window, url) {
         }).catch((error) => console.error('[YLW] Renderer capture failed', error));
     }, delay);
 }
-electron_1.app.on('before-quit', () => { quitting = true; });
+electron_1.app.on('before-quit', () => { quitting = true; uiAutomation?.dispose(); });
 electron_1.app.on('will-quit', () => electron_1.globalShortcut.unregisterAll());
 function registerIpc() {
     electron_1.ipcMain.handle('settings:get', (event) => { assertTrustedSender(event); return settings.get(); });
@@ -295,7 +298,7 @@ function registerIpc() {
         return result;
     });
     electron_1.ipcMain.handle('local:activity', (event) => { assertTrustedSender(event); return settings.get().localActivityHistoryEnabled ? securityEngine.getActivity() : []; });
-    electron_1.ipcMain.handle('local:emergency-stop', (event) => { assertTrustedSender(event); securityEngine.emergencyStop(); return { ok: true }; });
+    electron_1.ipcMain.handle('local:emergency-stop', (event) => { assertTrustedSender(event); securityEngine.emergencyStop(); workflowEngine.cancelAll(); uiAutomation.cancelAll(); return { ok: true }; });
     electron_1.ipcMain.handle('local:clear-emergency-stop', (event) => { assertTrustedSender(event); securityEngine.clearEmergencyStop(); return { ok: true }; });
     electron_1.ipcMain.handle('privacy:choose-directory', async (event) => {
         assertTrustedSender(event);
@@ -327,6 +330,10 @@ function registerIpc() {
         recognitionController?.abort(); });
     electron_1.ipcMain.handle('spatial:displays', (event) => { assertTrustedSender(event); return spatial.displays(); });
     electron_1.ipcMain.handle('spatial:cancel', (event) => { assertTrustedSender(event); return interactionController.cancel('Local interaction cancelled.'); });
+    // Renderer code can inspect helper availability, but it cannot issue UI
+    // actions. Every action must pass through a registered local task, policy
+    // evaluation, timeout, cancellation and confirmation gate above.
+    electron_1.ipcMain.handle('uia:status', (event) => { assertTrustedSender(event); return uiAutomation.status(); });
     electron_1.ipcMain.on('avatar:ready', () => {
         const window = companion.get();
         if (window)

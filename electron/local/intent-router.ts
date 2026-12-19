@@ -28,6 +28,10 @@ export class LocalIntentRouter {
     if (/\b(why|how|explain|what is|what are|meaning|reason|compare|solve|debug|code|algorithm)\b|என்ன|எப்படி|ஏன்|explain pannu/i.test(lower)) return make(/\b(solve|reason|algorithm|debug|compare)\b/i.test(lower) ? 'reasoning' : 'information', .88, entities, true);
     if (/\b(remind|reminder|remember to)\b|நினைவூட்டு|nyabagam/i.test(lower)) return make('reminder', .9, { ...entities, action: 'create-reminder' }, false);
     if (/\b(volume|mute|unmute|shutdown|restart|sleep|lock)\b|volume|mute|restart pannu/i.test(lower)) return make('system-operation', .9, { ...entities, action: commandWord(lower, ['volume', 'mute', 'shutdown', 'restart', 'sleep', 'lock']) }, false);
+    if (/\b(?:inspect|show|list)\b.*\b(?:accessible )?(?:controls?|current window|active window)\b|(?:current|active) window.*\b(?:controls?|inspect)\b/i.test(lower)) {
+      return make('application-control', .9, { ...entities, action: /controls?/i.test(lower) ? 'inspect-controls' : 'inspect-foreground' }, false);
+    }
+    if (/\bfocus\s+(?:the )?(?:current|active) window\b/i.test(lower)) return make('application-control', .86, { ...entities, action: 'focus-window' }, false);
     if (/\b(browser|website|web site|url|google|search web|tab)\b|website|browser|google la/i.test(lower) || Boolean(entities.website)) return make('browser-operation', .86, { ...entities, action: lower.includes('search') || lower.includes('google') ? 'search-web' : 'open-website' }, false);
     if (/\b(file|folder|directory|document|download|copy|move|rename|delete|remove|create folder|find)\b|கோப்பு|கோப்பை|folder|file thedu|thedu/i.test(lower)) {
       const operation = /\b(find|search|thedu)\b/i.test(lower) || lower.includes('தேடு') ? 'file-search' : 'file-operation';

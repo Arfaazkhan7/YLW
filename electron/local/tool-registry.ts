@@ -11,6 +11,18 @@ const urlInput = (value: unknown): boolean => object(value) && text(value.url) &
 const pairInput = (value: unknown): boolean => object(value) && text(value.source) && text(value.destination);
 const searchInput = (value: unknown): boolean => object(value) && text(value.root) && (value.query === undefined || text(value.query));
 const notificationInput = (value: unknown): boolean => object(value) && text(value.title) && text(value.body);
+const safeHandle = (value: unknown): boolean => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+const targetInput = (value: unknown): boolean => object(value) && (
+  (text(value.automationId) && (value.automationId as string).length <= 256)
+  || (text(value.name) && (value.name as string).length <= 256)
+  || ['button', 'checkbox', 'edit', 'hyperlink', 'listitem', 'menuitem', 'tabitem', 'window'].includes(String(value.controlType))
+);
+const optionalHandle = (value: ToolInput): boolean => value.handle === undefined || safeHandle(value.handle);
+const automationInspection = (value: unknown): boolean => object(value) && optionalHandle(value) && (value.maxElements === undefined || (safeHandle(value.maxElements) && (value.maxElements as number) <= 200));
+const automationTarget = (value: unknown): boolean => object(value) && optionalHandle(value) && targetInput(value.target);
+const automationValue = (value: unknown): boolean => automationTarget(value) && typeof (value as ToolInput).text === 'string' && ((value as ToolInput).text as string).length <= 2_000;
+const automationScroll = (value: unknown): boolean => object(value) && optionalHandle(value) && (value.target === undefined || targetInput(value.target)) && (value.direction === undefined || ['up', 'down', 'left', 'right'].includes(String(value.direction))) && (value.amount === undefined || ['small', 'large'].includes(String(value.amount)));
+const automationWindowState = (value: unknown): boolean => automationTarget(value) && ['minimize', 'maximize', 'normal'].includes(String((value as ToolInput).windowState));
 
 const definitions: LocalToolDefinition[] = [
   tool('application.open', 'Open approved application', 'application-control', 'low', appInput),
@@ -27,6 +39,17 @@ const definitions: LocalToolDefinition[] = [
   tool('system.volume', 'Adjust volume', 'system-control', 'low', (value) => object(value) && typeof value.level === 'number' && value.level >= 0 && value.level <= 100),
   tool('system.info', 'Read local CPU and RAM information', 'system-control', 'low', (value) => object(value)),
   tool('notification.show', 'Show desktop notification', 'application-control', 'low', notificationInput),
+  // Generic UI invocation and text entry can submit or alter data. They are
+  // deliberately confirmation-gated even though the native helper validates
+  // patterns and never accepts screen coordinates or shell commands.
+  tool('automation.inspect-foreground', 'Inspect foreground window metadata', 'application-control', 'low', automationInspection),
+  tool('automation.inspect-controls', 'Inspect accessible controls in a window', 'application-control', 'permission', automationInspection),
+  tool('automation.focus-window', 'Focus an accessible window', 'application-control', 'low', (value) => object(value) && optionalHandle(value)),
+  tool('automation.invoke', 'Invoke an identified accessible control', 'application-control', 'confirmation', automationTarget),
+  tool('automation.set-value', 'Enter text into an identified non-sensitive control', 'application-control', 'confirmation', automationValue),
+  tool('automation.scroll', 'Scroll an identified accessible control', 'application-control', 'low', automationScroll),
+  tool('automation.select-tab', 'Select an identified accessible tab', 'application-control', 'low', automationTarget),
+  tool('automation.window-state', 'Change an identified window state', 'application-control', 'low', automationWindowState),
   tool('system.sensitive', 'Sensitive system operation', 'system-control', 'confirmation', object),
   tool('reminder.create', 'Create reminder', 'application-control', 'permission', (value) => object(value) && text(value.title)),
 ];

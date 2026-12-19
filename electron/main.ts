@@ -25,6 +25,7 @@ import { WorkflowEngine } from './tasks/workflow-engine';
 import { SpatialCoordinateEngine } from './spatial/coordinate-engine';
 import { LocalInteractionController } from './spatial/interaction-controller';
 import { LocalRecognizer } from './voice/local-recognizer';
+import { UiAutomationService } from './native/uia-service';
 import { SettingsStore } from './settings';
 import { CompanionWindow } from './window-manager';
 
@@ -45,6 +46,7 @@ let interactionController: LocalInteractionController;
 let localRecognizer: LocalRecognizer;
 let recognitionController: AbortController | undefined;
 let registeredPushToTalkShortcut: string | undefined;
+let uiAutomation: UiAutomationService;
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
@@ -91,7 +93,8 @@ app.whenReady().then(() => {
   localRouter = new LocalIntentRouter();
   securityEngine = new SecurityEngine();
   filesystemPolicy = new RestrictedFilesystemPolicy();
-  workflowEngine = new WorkflowEngine(securityEngine, new LocalSkills(filesystemPolicy), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
+  uiAutomation = new UiAutomationService();
+  workflowEngine = new WorkflowEngine(securityEngine, new LocalSkills(filesystemPolicy, uiAutomation), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
   spatial = new SpatialCoordinateEngine();
   interactionController = new LocalInteractionController(spatial, (state) => companion?.get()?.webContents.send('spatial:state', state));
   localRecognizer = new LocalRecognizer();
@@ -216,7 +219,7 @@ function captureDevelopmentRenderer(window: BrowserWindow, url: string): void {
   }, delay);
 }
 
-app.on('before-quit', () => { quitting = true; });
+app.on('before-quit', () => { quitting = true; uiAutomation?.dispose(); });
 app.on('will-quit', () => globalShortcut.unregisterAll());
 
 function registerIpc(): void {
@@ -297,7 +300,7 @@ function registerIpc(): void {
     return result;
   });
   ipcMain.handle('local:activity', (event) => { assertTrustedSender(event); return settings.get().localActivityHistoryEnabled ? securityEngine.getActivity() : []; });
-  ipcMain.handle('local:emergency-stop', (event) => { assertTrustedSender(event); securityEngine.emergencyStop(); return { ok: true }; });
+  ipcMain.handle('local:emergency-stop', (event) => { assertTrustedSender(event); securityEngine.emergencyStop(); workflowEngine.cancelAll(); uiAutomation.cancelAll(); return { ok: true }; });
   ipcMain.handle('local:clear-emergency-stop', (event) => { assertTrustedSender(event); securityEngine.clearEmergencyStop(); return { ok: true }; });
   ipcMain.handle('privacy:choose-directory', async (event) => {
     assertTrustedSender(event);
@@ -322,6 +325,10 @@ function registerIpc(): void {
   ipcMain.on('voice:cancel-transcription', (event) => { if (isTrustedSender(event)) recognitionController?.abort(); });
   ipcMain.handle('spatial:displays', (event) => { assertTrustedSender(event); return spatial.displays(); });
   ipcMain.handle('spatial:cancel', (event) => { assertTrustedSender(event); return interactionController.cancel('Local interaction cancelled.'); });
+  // Renderer code can inspect helper availability, but it cannot issue UI
+  // actions. Every action must pass through a registered local task, policy
+  // evaluation, timeout, cancellation and confirmation gate above.
+  ipcMain.handle('uia:status', (event) => { assertTrustedSender(event); return uiAutomation.status(); });
   ipcMain.on('avatar:ready', () => {
     const window = companion.get();
     if (window) window.webContents.send('companion:walk-state', companion.getWalkState());

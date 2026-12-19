@@ -2,11 +2,13 @@ import { Notification, shell } from 'electron';
 import { copyFile, mkdir, readdir, readFile, rename, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { cpus, freemem, totalmem } from 'node:os';
 import { basename, extname, join } from 'node:path';
 import type { RestrictedFilesystemPolicy } from '../local/filesystem-policy';
 import type { AppSettings } from '../settings';
 import type { SkillResult } from './types';
+import type { UiAutomationRequest, UiAutomationService } from '../native/uia-service';
 
 const APPS: Record<string, { exe: string; paths?: string[] }> = {
   calculator: { exe: 'calc.exe' }, notepad: { exe: 'notepad.exe' }, explorer: { exe: 'explorer.exe' }, 'file explorer': { exe: 'explorer.exe' }, edge: { exe: 'msedge.exe' },
@@ -15,7 +17,7 @@ const APPS: Record<string, { exe: string; paths?: string[] }> = {
 };
 
 export class LocalSkills {
-  constructor(private readonly policy: RestrictedFilesystemPolicy) {}
+  constructor(private readonly policy: RestrictedFilesystemPolicy, private readonly automation?: UiAutomationService) {}
   async execute(id: string, input: Record<string, unknown>, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
     if (signal.aborted) throw new Error('Cancelled.');
     if (id === 'application.open') return this.open(String(input.application), signal);
@@ -27,7 +29,31 @@ export class LocalSkills {
     if (id === 'file.copy' || id === 'file.move' || id === 'file.rename') return this.transfer(String(input.source), String(input.destination), settings, id !== 'file.copy');
     if (id === 'system.info') return { verified: true, message: 'Local system information collected.', data: { cpu: cpus().map(({ model, speed }) => ({ model, speed })), totalMemory: totalmem(), freeMemory: freemem() } };
     if (id === 'notification.show') { new Notification({ title: String(input.title), body: String(input.body) }).show(); return { verified: true, message: 'Desktop notification displayed.' }; }
+    if (id.startsWith('automation.')) return this.runAutomation(id, input, signal);
     return { verified: false, message: 'This registered skill is not executable in Phase 3.' };
+  }
+  private async runAutomation(id: string, input: Record<string, unknown>, signal: AbortSignal): Promise<SkillResult> {
+    if (!this.automation) return { verified: false, message: 'Native UI Automation is not available in this build.' };
+    const requestId = `uia-${randomUUID()}`;
+    const operation = id === 'automation.inspect-foreground' ? 'foreground'
+      : id === 'automation.inspect-controls' ? 'controls'
+        : id === 'automation.focus-window' ? 'focus'
+          : id === 'automation.invoke' ? 'invoke'
+            : id === 'automation.set-value' ? 'set-value'
+              : id === 'automation.scroll' ? 'scroll'
+                : id === 'automation.select-tab' ? 'select-tab'
+                  : id === 'automation.window-state' ? 'window-state' : undefined;
+    if (!operation) return { verified: false, message: 'This UI Automation skill is not registered.' };
+    const request: UiAutomationRequest = { id: requestId, operation, ...(input as Omit<UiAutomationRequest, 'id' | 'operation'>) };
+    const cancel = () => this.automation?.cancel(requestId);
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      if (signal.aborted) throw new Error('Task cancelled.');
+      const result = await this.automation.request(request);
+      return { verified: result.Ok, message: result.Message, ...(isRecord(result.Data) ? { data: result.Data } : {}) };
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
   }
   private async discover(): Promise<SkillResult> { const installed = Object.entries(APPS).filter(([, app]) => !app.paths || app.paths.some(existsSync)).map(([name]) => name); return { verified: true, message: `Found ${installed.length} registered applications.`, data: { installed } }; }
   private async open(request: string, signal: AbortSignal): Promise<SkillResult> { const app = APPS[request.trim().toLowerCase()]; if (!app) return { verified: false, message: 'That application is not allow-listed.' }; if (signal.aborted) throw new Error('Cancelled.'); const exe = app.paths?.find(existsSync) ?? app.exe; const started = await new Promise<boolean>((done) => { const child = execFile(exe, [], { windowsHide: true }); child.once('spawn', () => done(true)); child.once('error', () => done(false)); }); return started ? { verified: true, message: `${request} launched.` } : { verified: false, message: `${request} could not be launched.` }; }
@@ -37,4 +63,5 @@ export class LocalSkills {
   private async folder(value: string, settings: AppSettings): Promise<SkillResult> { const allowed = this.policy.evaluate(value, settings.allowedDirectories, 'create'); if (!allowed.allowed || !allowed.canonicalPath) return { verified: false, message: allowed.reason }; await mkdir(allowed.canonicalPath); return { verified: existsSync(allowed.canonicalPath), message: `Created ${basename(allowed.canonicalPath)}.` }; }
   private async transfer(source: string, destination: string, settings: AppSettings, move: boolean): Promise<SkillResult> { const from = this.policy.evaluate(source, settings.allowedDirectories, 'read'); const to = this.policy.evaluate(destination, settings.allowedDirectories, 'copy'); if (!from.allowed || !from.canonicalPath) return { verified: false, message: from.reason }; if (!to.allowed || !to.canonicalPath) return { verified: false, message: to.reason }; if (existsSync(to.canonicalPath)) return { verified: false, message: 'Destination exists; overwrite is blocked.' }; if (move) await rename(from.canonicalPath, to.canonicalPath); else await copyFile(from.canonicalPath, to.canonicalPath); return { verified: existsSync(to.canonicalPath), message: `${move ? 'Moved' : 'Copied'} ${basename(to.canonicalPath)}.` }; }
 }
+function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === 'object' && !Array.isArray(value); }
 async function scan(root: string, needle: string, signal: AbortSignal, results: string[], depth: number): Promise<void> { if (depth > 5 || results.length >= 100 || signal.aborted) return; for (const entry of await readdir(root, { withFileTypes: true })) { if (signal.aborted) throw new Error('Cancelled.'); const next = join(root, entry.name); if (entry.isSymbolicLink()) continue; if (entry.isDirectory()) await scan(next, needle, signal, results, depth + 1); else if (!needle || entry.name.toLowerCase().includes(needle)) results.push(next); if (results.length >= 100) break; } }

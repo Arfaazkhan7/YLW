@@ -53,6 +53,7 @@ declare global {
         cancelTranscription: () => void;
         onPushToTalk: (listener: () => void) => () => void;
       };
+      uia: { status: () => Promise<{ available: boolean; activeRequests: number }>; };
       window: {
         moveBy: (x: number, y: number) => void;
         setDragging: (active: boolean) => void;

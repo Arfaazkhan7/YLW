@@ -57,6 +57,7 @@ const api = {
     cancelTranscription: () => ipcRenderer.send('voice:cancel-transcription'),
     onPushToTalk: (listener: () => void) => { const callback = () => listener(); ipcRenderer.on('voice:push-to-talk', callback); return () => ipcRenderer.removeListener('voice:push-to-talk', callback); },
   },
+  uia: { status: () => ipcRenderer.invoke('uia:status') },
   window: {
     moveBy: (x: number, y: number) => ipcRenderer.send('window:move-by', x, y),
     setDragging: (active: boolean) => ipcRenderer.send('window:drag-state', active),

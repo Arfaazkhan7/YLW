@@ -1,6 +1,12 @@
 node_modules/
 dist-electron/
 dist-renderer/
+dist/
+dist-next/
+dist-phase6*/
 release/
 *.log
 user-assets/
+native/**/bin/
+native/**/obj/
+native/YlwUiAutomation/publish/

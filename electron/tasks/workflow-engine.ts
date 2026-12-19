@@ -26,6 +26,11 @@ export class WorkflowEngine {
         if (decision.requiresConfirmation && !confirmed) { step.status = 'awaiting-confirmation'; task.status = 'awaiting-confirmation'; task.message = decision.reason; return snapshot(task); }
         const result = await withTimeout(this.skills.execute(step.toolId, step.input, this.settings(), controller.signal), 15_000, controller.signal);
         if (!result.verified && !result.partial) return this.failed(task, step, result.message);
+        const target = targetDetails(result.data);
+        if (target) {
+          this.event(task, 'target-discovered', 'Accessible target discovered locally.', step.id, target.id);
+          if (target.bounds) this.event(task, 'target-bounds-available', 'Accessible target bounds are available locally.', step.id, target.id, target.bounds);
+        }
         step.status = 'completed'; this.event(task, 'action-executed', result.message, step.id); this.event(task, 'result-verified', result.message, step.id);
         task.message = result.message; task.status = result.partial ? 'partial' : 'completed';
       }
@@ -34,15 +39,19 @@ export class WorkflowEngine {
     finally { this.controllers.delete(task.id); task.updatedAt = Date.now(); }
   }
   cancel(id: unknown): boolean { if (typeof id !== 'string') return false; const controller = this.controllers.get(id); if (!controller) return false; controller.abort(); return true; }
+  cancelAll(): void { this.controllers.forEach((controller) => controller.abort()); }
   get(id: unknown): LocalTask | undefined { return typeof id === 'string' ? this.tasks.get(id) && snapshot(this.tasks.get(id)!) : undefined; }
   private failed(task: LocalTask, step: TaskStep | undefined, message: string): LocalTask { if (step) step.status = 'failed'; task.status = 'failed'; task.message = message; this.event(task, 'task-failed', message, step?.id); return snapshot(task); }
   private cancelled(task: LocalTask, step: TaskStep): LocalTask { step.status = 'cancelled'; task.status = 'cancelled'; task.message = 'Task cancelled.'; this.event(task, 'task-cancelled', task.message, step.id); return snapshot(task); }
-  private event(task: LocalTask, type: TaskEvent['type'], message: string, stepId?: string): void { task.updatedAt = Date.now(); this.emit({ taskId: task.id, type, timestamp: task.updatedAt, stepId, message }); }
+  private event(task: LocalTask, type: TaskEvent['type'], message: string, stepId?: string, targetId?: string, bounds?: TaskEvent['bounds']): void { task.updatedAt = Date.now(); this.emit({ taskId: task.id, type, timestamp: task.updatedAt, stepId, message, targetId, bounds }); }
 }
 function planStep(intent: LocalIntent): TaskStep | undefined {
   const e = intent.entities; const action = e.action;
   let toolId: string | undefined; let input: Record<string, unknown> = {};
-  if (intent.kind === 'application-control' && action !== 'close' && e.application) { toolId = 'application.open'; input = { application: e.application }; }
+  if (intent.kind === 'application-control' && action === 'inspect-foreground') { toolId = 'automation.inspect-foreground'; }
+  else if (intent.kind === 'application-control' && action === 'inspect-controls') { toolId = 'automation.inspect-controls'; }
+  else if (intent.kind === 'application-control' && action === 'focus-window') { toolId = 'automation.focus-window'; }
+  else if (intent.kind === 'application-control' && action !== 'close' && e.application) { toolId = 'application.open'; input = { application: e.application }; }
   else if (intent.kind === 'browser-operation' && e.website) { toolId = 'browser.open-public'; input = { url: /^https?:\/\//i.test(e.website) ? e.website : `https://${e.website}` }; }
   else if (intent.kind === 'file-search' && e.folder) { toolId = 'file.search'; input = { root: e.folder, query: e.fileName ?? '' }; }
   else if (intent.kind === 'file-operation' && action === 'read' && e.fileName) { toolId = 'file.read-selected'; input = { path: e.fileName }; }
@@ -51,4 +60,17 @@ function planStep(intent: LocalIntent): TaskStep | undefined {
   return { id: randomUUID(), toolId, input, attempts: 0, status: 'pending' };
 }
 function snapshot(task: LocalTask): LocalTask { return { ...task, steps: task.steps.map((step) => ({ ...step, input: { ...step.input } })) }; }
+function targetDetails(data: unknown): { id: string; bounds?: NonNullable<TaskEvent['bounds']> } | undefined {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+  const value = data as Record<string, unknown>;
+  const candidate = (value.target && typeof value.target === 'object' ? value.target : value) as Record<string, unknown>;
+  const id = typeof candidate.automationId === 'string' && candidate.automationId || typeof candidate.handle === 'number' && String(candidate.handle);
+  if (!id) return undefined;
+  const rawBounds = candidate.bounds;
+  if (!rawBounds || typeof rawBounds !== 'object' || Array.isArray(rawBounds)) return { id };
+  const b = rawBounds as Record<string, unknown>;
+  const x = numberAt(b, 'x', 'X'); const y = numberAt(b, 'y', 'Y'); const width = numberAt(b, 'width', 'Width'); const height = numberAt(b, 'height', 'Height');
+  return [x, y, width, height].every((entry) => typeof entry === 'number' && Number.isFinite(entry)) ? { id, bounds: { x: x!, y: y!, width: width!, height: height! } } : { id };
+}
+function numberAt(value: Record<string, unknown>, lower: string, upper: string): number | undefined { const candidate = value[lower] ?? value[upper]; return typeof candidate === 'number' ? candidate : undefined; }
 function withTimeout<T>(work: Promise<T>, ms: number, signal: AbortSignal): Promise<T> { return new Promise((resolve, reject) => { const timer = setTimeout(() => reject(new Error('Task step timed out.')), ms); signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('Task cancelled.')); }, { once: true }); work.then((value) => { clearTimeout(timer); resolve(value); }, (error) => { clearTimeout(timer); reject(error); }); }); }
