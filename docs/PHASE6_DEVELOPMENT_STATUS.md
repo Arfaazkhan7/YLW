@@ -82,4 +82,6 @@ The controlled WPF test app was discovered, focused and closed by the native hel
 
 The development app was restarted from `6002094`. Electron logged Observer VRM 0.x, 25 valid VRMA assets, zero asset registry issues and a ready renderer scene. The same VRM 0.x look-at/proxy and development CSP warnings remain. The visible task confirmation loop and application switching from chat have not been manually exercised in this startup check.
 
+An isolated Chrome test used a new disposable profile and navigated only to YLW's local development page. The native helper discovered the Chrome window and its handle, but `controls` failed with `Native helper failed: Dll was not found.` Browser tabs, address value and page-state verification could therefore not be established through this UI Automation path. The test Chrome processes were stopped and the disposable profile was removed after verifying its workspace path. This failure remains unresolved; no browser tab or YouTube success is claimed.
+
 The project is still in development. No installer or Setup.exe was generated. Do not treat the incomplete areas as finished.
