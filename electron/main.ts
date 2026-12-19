@@ -14,6 +14,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileS
 import { basename, extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createAnimationRegistry, inspectVrm, type AnimationRegistry } from './animation-registry';
+import { AiBrain, AiBrainError } from './ai/brain';
+import { AiSecretStore } from './ai/secret-store';
 import { SettingsStore } from './settings';
 import { CompanionWindow } from './window-manager';
 
@@ -23,6 +25,8 @@ let tray: Tray | null = null;
 let quitting = false;
 let developmentUrl: string | undefined;
 let animationRegistry: AnimationRegistry;
+let aiBrain: AiBrain;
+let aiSecrets: AiSecretStore;
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
@@ -64,6 +68,8 @@ app.on('second-instance', () => {
 
 app.whenReady().then(() => {
   settings = new SettingsStore();
+  aiSecrets = new AiSecretStore();
+  aiBrain = new AiBrain(settings, aiSecrets);
   animationRegistry = createAnimationRegistry(bundledAnimationRoot());
   const observer = bundledAvatarPath();
   try {
@@ -222,6 +228,28 @@ function registerIpc(): void {
   ipcMain.handle('window:get-avatar-position', () => companion.getAvatarOverlayPosition());
   ipcMain.handle('avatar:get-url', () => (activeAvatarPath() ? 'ylw-avatar://active' : null));
   ipcMain.handle('animations:list', () => animationRegistry.animations);
+  ipcMain.handle('ai:get-status', () => aiBrain.getStatus());
+  ipcMain.handle('ai:test-connection', () => aiBrain.testConnection());
+  ipcMain.handle('ai:set-gemini-key', (_event, value: unknown) => aiSecrets.setGeminiKey(value));
+  ipcMain.handle('ai:clear-history', () => {
+    aiBrain.clearConversationHistory();
+    return { ok: true };
+  });
+  ipcMain.handle('ai:clear-memory', () => {
+    aiBrain.clearLongTermMemory();
+    return { ok: true };
+  });
+  ipcMain.on('ai:cancel', (_event, id: unknown) => { aiBrain.cancel(id); });
+  ipcMain.handle('ai:chat', async (event, input: unknown) => {
+    try {
+      return await aiBrain.chat(input, (delta) => {
+        if (!event.sender.isDestroyed()) event.sender.send('ai:stream', { id: (input as { id?: unknown })?.id, delta });
+      });
+    } catch (error) {
+      const message = error instanceof AiBrainError ? error.message : 'YLW could not complete that reply.';
+      throw new Error(message);
+    }
+  });
   ipcMain.on('avatar:ready', () => {
     const window = companion.get();
     if (window) window.webContents.send('companion:walk-state', companion.getWalkState());
@@ -251,6 +279,11 @@ function validateSettingsPatch(input: unknown): Record<string, unknown> {
   if (typeof value.mouseFollow === 'boolean') patch.mouseFollow = value.mouseFollow;
   if (typeof value.mouseFollowSpeed === 'number' && Number.isFinite(value.mouseFollowSpeed)) patch.mouseFollowSpeed = value.mouseFollowSpeed;
   if (typeof value.mouseFollowDistance === 'number' && Number.isFinite(value.mouseFollowDistance)) patch.mouseFollowDistance = value.mouseFollowDistance;
+  if (value.aiProvider === 'ollama' || value.aiProvider === 'gemini') patch.aiProvider = value.aiProvider;
+  if (typeof value.aiModel === 'string' && value.aiModel.length <= 120) patch.aiModel = value.aiModel;
+  if (value.personality === 'friendly' || value.personality === 'playful' || value.personality === 'focused') patch.personality = value.personality;
+  if (typeof value.conversationHistoryEnabled === 'boolean') patch.conversationHistoryEnabled = value.conversationHistoryEnabled;
+  if (typeof value.longTermMemoryEnabled === 'boolean') patch.longTermMemoryEnabled = value.longTermMemoryEnabled;
   if (typeof value.avatarScale === 'number' && Number.isFinite(value.avatarScale)) patch.avatarScale = value.avatarScale;
   if (typeof value.startWithWindows === 'boolean') patch.startWithWindows = value.startWithWindows;
   return patch;

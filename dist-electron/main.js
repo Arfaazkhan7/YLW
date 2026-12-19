@@ -5,6 +5,8 @@ const node_fs_1 = require("node:fs");
 const node_path_1 = require("node:path");
 const node_url_1 = require("node:url");
 const animation_registry_1 = require("./animation-registry");
+const brain_1 = require("./ai/brain");
+const secret_store_1 = require("./ai/secret-store");
 const settings_1 = require("./settings");
 const window_manager_1 = require("./window-manager");
 let settings;
@@ -13,6 +15,8 @@ let tray = null;
 let quitting = false;
 let developmentUrl;
 let animationRegistry;
+let aiBrain;
+let aiSecrets;
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
 // Three.js loads the VRM with fetch/XHR, so this scheme must be declared before
@@ -49,6 +53,8 @@ electron_1.app.on('second-instance', () => {
 });
 electron_1.app.whenReady().then(() => {
     settings = new settings_1.SettingsStore();
+    aiSecrets = new secret_store_1.AiSecretStore();
+    aiBrain = new brain_1.AiBrain(settings, aiSecrets);
     animationRegistry = (0, animation_registry_1.createAnimationRegistry)(bundledAnimationRoot());
     const observer = bundledAvatarPath();
     try {
@@ -215,6 +221,30 @@ function registerIpc() {
     electron_1.ipcMain.handle('window:get-avatar-position', () => companion.getAvatarOverlayPosition());
     electron_1.ipcMain.handle('avatar:get-url', () => (activeAvatarPath() ? 'ylw-avatar://active' : null));
     electron_1.ipcMain.handle('animations:list', () => animationRegistry.animations);
+    electron_1.ipcMain.handle('ai:get-status', () => aiBrain.getStatus());
+    electron_1.ipcMain.handle('ai:test-connection', () => aiBrain.testConnection());
+    electron_1.ipcMain.handle('ai:set-gemini-key', (_event, value) => aiSecrets.setGeminiKey(value));
+    electron_1.ipcMain.handle('ai:clear-history', () => {
+        aiBrain.clearConversationHistory();
+        return { ok: true };
+    });
+    electron_1.ipcMain.handle('ai:clear-memory', () => {
+        aiBrain.clearLongTermMemory();
+        return { ok: true };
+    });
+    electron_1.ipcMain.on('ai:cancel', (_event, id) => { aiBrain.cancel(id); });
+    electron_1.ipcMain.handle('ai:chat', async (event, input) => {
+        try {
+            return await aiBrain.chat(input, (delta) => {
+                if (!event.sender.isDestroyed())
+                    event.sender.send('ai:stream', { id: input?.id, delta });
+            });
+        }
+        catch (error) {
+            const message = error instanceof brain_1.AiBrainError ? error.message : 'YLW could not complete that reply.';
+            throw new Error(message);
+        }
+    });
     electron_1.ipcMain.on('avatar:ready', () => {
         const window = companion.get();
         if (window)
@@ -253,6 +283,16 @@ function validateSettingsPatch(input) {
         patch.mouseFollowSpeed = value.mouseFollowSpeed;
     if (typeof value.mouseFollowDistance === 'number' && Number.isFinite(value.mouseFollowDistance))
         patch.mouseFollowDistance = value.mouseFollowDistance;
+    if (value.aiProvider === 'ollama' || value.aiProvider === 'gemini')
+        patch.aiProvider = value.aiProvider;
+    if (typeof value.aiModel === 'string' && value.aiModel.length <= 120)
+        patch.aiModel = value.aiModel;
+    if (value.personality === 'friendly' || value.personality === 'playful' || value.personality === 'focused')
+        patch.personality = value.personality;
+    if (typeof value.conversationHistoryEnabled === 'boolean')
+        patch.conversationHistoryEnabled = value.conversationHistoryEnabled;
+    if (typeof value.longTermMemoryEnabled === 'boolean')
+        patch.longTermMemoryEnabled = value.longTermMemoryEnabled;
     if (typeof value.avatarScale === 'number' && Number.isFinite(value.avatarScale))
         patch.avatarScale = value.avatarScale;
     if (typeof value.startWithWindows === 'boolean')

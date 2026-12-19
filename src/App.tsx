@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { AvatarStage, type AvatarAnimationCommand, type PalmScreenPositions } from './avatar/AvatarStage';
 
 type RoutineStep = 'idle' | 'arms-crossed' | 'sit-down';
+type ChatMessage = { id: string; role: 'user' | 'assistant'; text: string; response?: YlwAiResponse };
 
 const ROUTINE: Record<RoutineStep, { id: string; loop: boolean; next: RoutineStep; holdMs: number }> = {
   idle: { id: 'idle/happy-idle.vrma', loop: true, next: 'arms-crossed', holdMs: 9000 },
@@ -28,6 +29,12 @@ export default function App() {
   const [chatOpen, setChatOpen] = useState(false);
   const [chatText, setChatText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatBusy, setChatBusy] = useState(false);
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [aiStatus, setAiStatus] = useState<YlwAiStatus | null>(null);
+  const [aiNotice, setAiNotice] = useState('');
+  const [geminiKey, setGeminiKey] = useState('');
   const [routineStep, setRoutineStep] = useState<RoutineStep>('idle');
   const [routinePauseUntil, setRoutinePauseUntil] = useState(0);
   const visualTest = useMemo(() => new URLSearchParams(window.location.search).get('visualTest'), []);
@@ -48,12 +55,14 @@ export default function App() {
   const settingsPopoverRef = useRef<HTMLElement>(null);
   const animationPanelRef = useRef<HTMLElement>(null);
   const chatComposerRef = useRef<HTMLElement>(null);
+  const aiSettingsRef = useRef<HTMLElement>(null);
   const palmChatRef = useRef<HTMLButtonElement>(null);
   const palmOptionsRef = useRef<HTMLButtonElement>(null);
   const lastPalmPositions = useRef<PalmScreenPositions | null>(null);
   const avatarPositionRef = useRef<AvatarOverlayPosition>({ x: 180, y: 262 });
   const avatarPositionRenderTimer = useRef<number | undefined>();
   const liveWalkStateRef = useRef<WalkState>({ phase: 'IDLE', direction: null, sequence: 0 });
+  const activeChatRequest = useRef<string | null>(null);
 
   const refreshSettings = useCallback(() => {
     void window.ylw.settings.get().then(setSettings);
@@ -64,6 +73,9 @@ export default function App() {
     clearMessage.current = window.setTimeout(() => setMessage(''), 2600);
   }, []);
   const avatarError = useCallback((error: string) => say(error), [say]);
+  const refreshAiStatus = useCallback(() => {
+    void window.ylw.ai.getStatus().then(setAiStatus).catch(() => setAiNotice('AI status is unavailable.'));
+  }, []);
   // AvatarStage consumes every position update directly through a ref. The
   // surrounding React UI only needs a less frequent snapshot for popovers,
   // speech and chat placement, so following the cursor cannot cause a React
@@ -111,6 +123,7 @@ export default function App() {
 
   useEffect(() => {
     refreshSettings();
+    refreshAiStatus();
     void window.ylw.animations.list().then(setAnimations).catch(() => say('Animation library could not be read.'));
     const stopSettings = window.ylw.onSettingsChanged(refreshSettings);
     const stopAvatar = window.ylw.onAvatarChanged(() => {
@@ -134,6 +147,12 @@ export default function App() {
     });
     const stopWalkState = window.ylw.onWalkState(queueWalkStateForUi);
     const stopAvatarPosition = window.ylw.onAvatarPosition(queueAvatarPositionForUi);
+    const stopAiStream = window.ylw.ai.onStream((event) => {
+      if (event.id !== activeChatRequest.current || !event.delta) return;
+      setChatMessages((previous) => previous.map((message) => message.id === event.id && message.role === 'assistant'
+        ? { ...message, text: message.text + event.delta }
+        : message));
+    });
     void window.ylw.window.getWalkState().then((state) => {
       liveWalkStateRef.current = state;
       setWalkState(state);
@@ -147,17 +166,18 @@ export default function App() {
       stopOpenAnimationPanel();
       stopWalkState();
       stopAvatarPosition();
+      stopAiStream();
       window.clearTimeout(clearMessage.current);
       window.clearTimeout(clickTimer.current);
       window.clearTimeout(previewFallbackTimer.current);
       window.clearTimeout(avatarPositionRenderTimer.current);
     };
-  }, [issueAnimation, queueAvatarPositionForUi, queueWalkStateForUi, refreshSettings, say, visualTest]);
+  }, [issueAnimation, queueAvatarPositionForUi, queueWalkStateForUi, refreshAiStatus, refreshSettings, say, visualTest]);
 
   useEffect(() => {
-    window.ylw.window.setInteractionPaused(settingsOpen || animationPanelOpen || chatOpen || palmMenuOpen);
+    window.ylw.window.setInteractionPaused(settingsOpen || animationPanelOpen || chatOpen || palmMenuOpen || aiSettingsOpen);
     return () => window.ylw.window.setInteractionPaused(false);
-  }, [animationPanelOpen, chatOpen, palmMenuOpen, settingsOpen]);
+  }, [aiSettingsOpen, animationPanelOpen, chatOpen, palmMenuOpen, settingsOpen]);
 
   useEffect(() => {
     window.ylw.window.captureOutsideClicks(palmMenuOpen);
@@ -171,6 +191,7 @@ export default function App() {
       setPalmMenuOpen(false);
       setSettingsOpen(false);
       setAnimationPanelOpen(false);
+      setAiSettingsOpen(false);
       setDragEnabled(false);
     };
     window.addEventListener('blur', dismissTransientUi);
@@ -179,7 +200,7 @@ export default function App() {
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
-      const regions = [settingsPopoverRef.current, animationPanelRef.current, chatComposerRef.current, palmChatRef.current, palmOptionsRef.current]
+      const regions = [settingsPopoverRef.current, animationPanelRef.current, chatComposerRef.current, aiSettingsRef.current, palmChatRef.current, palmOptionsRef.current]
         .filter((element): element is HTMLElement => Boolean(element))
         .map((element) => {
           const rect = element.getBoundingClientRect();
@@ -188,7 +209,7 @@ export default function App() {
       window.ylw.window.setInteractionRegions(regions);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [animationPanelOpen, avatarPosition, chatOpen, palmMenuOpen, palmPositions, settingsOpen]);
+  }, [aiSettingsOpen, animationPanelOpen, avatarPosition, chatOpen, palmMenuOpen, palmPositions, settingsOpen]);
 
   // The companion always stays at its current desktop position. This routine
   // uses only downloaded VRMA clips: idle, held crossed arms, then sit-down.
@@ -197,6 +218,7 @@ export default function App() {
       || settings.mouseFollow
       || !animations.length
       || settingsOpen
+      || aiSettingsOpen
       || animationPanelOpen
       || chatOpen
       || palmMenuOpen
@@ -217,7 +239,7 @@ export default function App() {
       : step.holdMs;
     const timer = window.setTimeout(() => setRoutineStep(step.next), holdMs);
     return () => window.clearTimeout(timer);
-  }, [animationDurationMs, animationPanelOpen, animations.length, chatOpen, issueAnimation, palmMenuOpen, routinePauseUntil, routineStep, settings?.autonomousWalking, settings?.mouseFollow, settingsOpen, visualTest, walkState.phase]);
+  }, [aiSettingsOpen, animationDurationMs, animationPanelOpen, animations.length, chatOpen, issueAnimation, palmMenuOpen, routinePauseUntil, routineStep, settings?.autonomousWalking, settings?.mouseFollow, settingsOpen, visualTest, walkState.phase]);
 
   useEffect(() => {
     if (visualTest !== 'stationary-walk' || !animations.length) return;
@@ -330,8 +352,57 @@ export default function App() {
     setDragEnabled(false);
   };
 
-  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'avatarScale' | 'startWithWindows'>>) => {
+  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'aiProvider' | 'aiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'avatarScale' | 'startWithWindows'>>) => {
     void window.ylw.settings.update(patch).then(setSettings);
+  };
+  const sendChat = () => {
+    const text = chatText.trim();
+    if (!text || chatBusy) return;
+    const id = `chat_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    activeChatRequest.current = id;
+    setChatText('');
+    setChatBusy(true);
+    setChatMessages((previous) => [...previous.slice(-9), { id: `${id}_user`, role: 'user', text }, { id, role: 'assistant', text: '' }]);
+    void window.ylw.ai.chat({ id, text }).then((response) => {
+      if (activeChatRequest.current !== id) return;
+      setChatMessages((previous) => previous.map((message) => message.id === id
+        ? { ...message, text: message.text || response.reply, response }
+        : message));
+      setChatBusy(false);
+      activeChatRequest.current = null;
+    }).catch((error: unknown) => {
+      if (activeChatRequest.current !== id) return;
+      const textMessage = readableAiError(error);
+      setChatMessages((previous) => previous.map((message) => message.id === id
+        ? { ...message, text: message.text || textMessage }
+        : message));
+      setChatBusy(false);
+      activeChatRequest.current = null;
+    });
+  };
+  const cancelChat = () => {
+    const id = activeChatRequest.current;
+    if (!id) return;
+    window.ylw.ai.cancel(id);
+    activeChatRequest.current = null;
+    setChatBusy(false);
+    setChatMessages((previous) => previous.map((message) => message.id === id && !message.text
+      ? { ...message, text: 'Reply cancelled.' }
+      : message));
+  };
+  const testAiConnection = () => {
+    setAiNotice('Testing connection…');
+    void window.ylw.ai.testConnection().then((result) => {
+      setAiStatus({ provider: settings?.aiProvider ?? 'ollama', model: settings?.aiModel ?? '', geminiKeyConfigured: result.geminiKeyConfigured, secureStorageAvailable: result.secureStorageAvailable });
+      setAiNotice(result.message);
+    }).catch(() => setAiNotice('AI connection test failed.'));
+  };
+  const saveGeminiKey = () => {
+    void window.ylw.ai.setGeminiKey(geminiKey).then((result) => {
+      setAiNotice(result.message);
+      if (result.ok) setGeminiKey('');
+      refreshAiStatus();
+    }).catch(() => setAiNotice('Gemini key could not be saved.'));
   };
   const previewAnimation = (animation: YlwAnimationAsset) => {
     const duration = animationDurationMs(animation.id, 3);
@@ -448,8 +519,36 @@ export default function App() {
             <button onClick={() => { setSettingsOpen(false); setAnimationPanelOpen(true); }}>Animations</button>
             <button onClick={() => { setSettingsOpen(false); setChatOpen(false); setDragEnabled(true); say('Drag YLW to a new spot.'); }}>Drag YLW</button>
             <button className="hide-button" onClick={() => { window.ylw.window.setDragging(false); window.ylw.window.hide(); setSettingsOpen(false); }}>Hide YLW</button>
+            <button onClick={() => { setSettingsOpen(false); setAiSettingsOpen(true); refreshAiStatus(); }}>AI settings</button>
           </div>
           <p><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Y</kbd> restores clicks, or hides/shows YLW.</p>
+        </section>
+      )}
+      {aiSettingsOpen && (
+        <section className="ai-settings-popover" ref={aiSettingsRef} onPointerDown={stopPanelPointer} onPointerMove={stopPanelPointer} onPointerUp={stopPanelPointer} aria-label="YLW AI settings">
+          <div className="settings-heading"><span>YLW AI</span><button aria-label="Close AI settings" onClick={() => setAiSettingsOpen(false)}>×</button></div>
+          <label>Provider
+            <select value={settings.aiProvider} onChange={(event) => { updateSettings({ aiProvider: event.target.value as YlwSettings['aiProvider'], aiModel: event.target.value === 'gemini' ? 'gemini-2.5-flash' : 'llama3.2:3b' }); setAiNotice(''); }}>
+              <option value="ollama">Ollama (local)</option><option value="gemini">Gemini API (optional)</option>
+            </select>
+          </label>
+          <label>Model
+            <input value={settings.aiModel} maxLength={120} onChange={(event) => updateSettings({ aiModel: event.target.value })} placeholder={settings.aiProvider === 'ollama' ? 'llama3.2:3b' : 'gemini-2.5-flash'} />
+          </label>
+          <label>Personality
+            <select value={settings.personality} onChange={(event) => updateSettings({ personality: event.target.value as YlwSettings['personality'] })}>
+              <option value="friendly">Friendly</option><option value="playful">Playful</option><option value="focused">Focused</option>
+            </select>
+          </label>
+          <label><input type="checkbox" checked={settings.conversationHistoryEnabled} onChange={(event) => updateSettings({ conversationHistoryEnabled: event.target.checked })} /> Short conversation context</label>
+          <label><input type="checkbox" checked={settings.longTermMemoryEnabled} onChange={(event) => updateSettings({ longTermMemoryEnabled: event.target.checked })} /> Local long-term memory</label>
+          {settings.aiProvider === 'gemini' && <div className="gemini-key">
+            <label>Gemini API key <input type="password" value={geminiKey} onChange={(event) => setGeminiKey(event.target.value)} placeholder={aiStatus?.geminiKeyConfigured ? 'Saved securely' : 'Paste free-tier key'} autoComplete="off" /></label>
+            <button onClick={saveGeminiKey}>{geminiKey ? 'Save key' : 'Remove key'}</button>
+          </div>}
+          <div className="ai-settings-actions"><button onClick={testAiConnection}>Test connection</button><button onClick={() => { void window.ylw.ai.clearHistory(); setChatMessages([]); setAiNotice('Conversation context cleared.'); }}>Clear chat</button></div>
+          <div className="ai-settings-actions"><button onClick={() => { void window.ylw.ai.clearMemory(); setAiNotice('Local long-term memory cleared.'); }}>Clear local memory</button></div>
+          <p>{aiNotice || (settings.aiProvider === 'ollama' ? 'Ollama stays on this PC. Install the selected model before chatting.' : aiStatus?.geminiKeyConfigured ? 'Gemini key is saved with Windows secure storage.' : 'Gemini is optional; a key is required.')}</p>
         </section>
       )}
       {animationPanelOpen && (
@@ -475,28 +574,42 @@ export default function App() {
       )}
       {chatOpen && (
         <section className="chat-composer" ref={chatComposerRef} onPointerDown={stopPanelPointer} onPointerMove={stopPanelPointer} onPointerUp={stopPanelPointer} aria-label="Tell YLW what you need">
-          <input
-            autoFocus
-            value={chatText}
-            onChange={(event) => setChatText(event.target.value)}
-            onFocus={() => {
-              setIsTyping(true);
-              // Keep the supplied looping chat animation active for both a
-              // mouse click into the field and normal keyboard entry.
-              setRoutinePauseUntil(Date.now() + 120000);
-              issueAnimation('play', CHAT_ANIMATION, true);
-            }}
-            onBlur={() => {
-              setIsTyping(false);
-              setRoutinePauseUntil(0);
-              setRoutineStep('idle');
-              issueAnimation('stop');
-            }}
-            placeholder="Tell YLW what you need..."
-            aria-label="Message for YLW"
-          />
+          {chatMessages.slice(-3).map((item) => item.text && <div className={`chat-message chat-message-${item.role}`} key={item.id}>
+            {item.text}{item.response?.toolRequest && <small>Task noted — not executed in Phase 1.</small>}
+          </div>)}
+          <div className="chat-input-row"><input
+              autoFocus
+              value={chatText}
+              onChange={(event) => setChatText(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendChat(); } }}
+              onFocus={() => {
+                setIsTyping(true);
+                setRoutinePauseUntil(Date.now() + 120000);
+                issueAnimation('play', CHAT_ANIMATION, true);
+              }}
+              onBlur={() => {
+                setIsTyping(false);
+                setRoutinePauseUntil(0);
+                setRoutineStep('idle');
+                issueAnimation('stop');
+              }}
+              placeholder="Tell YLW what you need..."
+              aria-label="Message for YLW"
+            />
+            {chatBusy ? <button className="chat-stop" onMouseDown={(event) => event.preventDefault()} onClick={cancelChat}>Stop</button> : <button className="chat-send" onMouseDown={(event) => event.preventDefault()} onClick={sendChat} disabled={!chatText.trim()}>Send</button>}
+          </div>
         </section>
       )}
     </main>
   );
+}
+
+function readableAiError(error: unknown): string {
+  const message = error instanceof Error ? error.message : 'YLW could not complete that reply.';
+  try {
+    const parsed = JSON.parse(message) as { message?: unknown };
+    return typeof parsed.message === 'string' ? parsed.message : message;
+  } catch {
+    return message;
+  }
 }

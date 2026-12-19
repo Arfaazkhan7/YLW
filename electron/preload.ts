@@ -15,6 +15,20 @@ const api = {
   animations: {
     list: () => ipcRenderer.invoke('animations:list'),
   },
+  ai: {
+    getStatus: () => ipcRenderer.invoke('ai:get-status'),
+    testConnection: () => ipcRenderer.invoke('ai:test-connection'),
+    setGeminiKey: (key: string) => ipcRenderer.invoke('ai:set-gemini-key', key),
+    chat: (request: unknown) => ipcRenderer.invoke('ai:chat', request),
+    cancel: (id: string) => ipcRenderer.send('ai:cancel', id),
+    clearHistory: () => ipcRenderer.invoke('ai:clear-history'),
+    clearMemory: () => ipcRenderer.invoke('ai:clear-memory'),
+    onStream: (listener: (message: unknown) => void) => {
+      const callback = (_event: Electron.IpcRendererEvent, message: unknown) => listener(message);
+      ipcRenderer.on('ai:stream', callback);
+      return () => ipcRenderer.removeListener('ai:stream', callback);
+    },
+  },
   window: {
     moveBy: (x: number, y: number) => ipcRenderer.send('window:move-by', x, y),
     setDragging: (active: boolean) => ipcRenderer.send('window:drag-state', active),

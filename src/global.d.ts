@@ -5,7 +5,7 @@ declare global {
     ylw: {
       settings: {
         get: () => Promise<YlwSettings>;
-        update: (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'avatarScale' | 'startWithWindows'>>) => Promise<YlwSettings>;
+        update: (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'aiProvider' | 'aiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'avatarScale' | 'startWithWindows'>>) => Promise<YlwSettings>;
       };
       avatar: {
         import: () => Promise<{ ok: boolean; error?: string }>;
@@ -16,6 +16,16 @@ declare global {
       };
       animations: {
         list: () => Promise<YlwAnimationAsset[]>;
+      };
+      ai: {
+        getStatus: () => Promise<YlwAiStatus>;
+        testConnection: () => Promise<YlwAiConnectionResult>;
+        setGeminiKey: (key: string) => Promise<{ ok: boolean; message: string }>;
+        chat: (request: { id: string; text: string }) => Promise<YlwAiResponse>;
+        cancel: (id: string) => void;
+        clearHistory: () => Promise<{ ok: boolean }>;
+        clearMemory: () => Promise<{ ok: boolean }>;
+        onStream: (listener: (message: YlwAiStream) => void) => () => void;
       };
       window: {
         moveBy: (x: number, y: number) => void;
@@ -40,7 +50,7 @@ declare global {
   }
 
   interface YlwSettings {
-    schemaVersion: 5;
+    schemaVersion: 6;
     avatarKind: 'observer' | 'vrm';
     avatarPath?: string;
     clickThrough: boolean;
@@ -48,6 +58,11 @@ declare global {
     mouseFollow: boolean;
     mouseFollowSpeed: number;
     mouseFollowDistance: number;
+    aiProvider: 'ollama' | 'gemini';
+    aiModel: string;
+    personality: 'friendly' | 'playful' | 'focused';
+    conversationHistoryEnabled: boolean;
+    longTermMemoryEnabled: boolean;
     avatarScale: number;
     startWithWindows: boolean;
     lastBounds?: { x: number; y: number; width: number; height: number };
@@ -73,4 +88,10 @@ declare global {
 
   type AvatarOverlayPosition = { x: number; y: number };
   type YlwInteractionRegion = { x: number; y: number; width: number; height: number };
+  type YlwAiIntent = 'conversation' | 'information' | 'joke' | 'desktop-task' | 'browser-task' | 'reminder' | 'unsupported';
+  type YlwAiEmotion = 'neutral' | 'happy' | 'curious' | 'thoughtful' | 'supportive' | 'playful';
+  type YlwAiResponse = { id: string; reply: string; emotion: YlwAiEmotion; intent: YlwAiIntent; animationSuggestion?: string; toolRequest?: { kind: 'desktop-task' | 'browser-task' | 'reminder'; summary: string; executable: false } };
+  type YlwAiStatus = { provider: 'ollama' | 'gemini'; model: string; geminiKeyConfigured: boolean; secureStorageAvailable: boolean };
+  type YlwAiConnectionResult = { ok: boolean; message: string; models?: string[]; geminiKeyConfigured: boolean; secureStorageAvailable: boolean };
+  type YlwAiStream = { id: string; delta: string };
 }
