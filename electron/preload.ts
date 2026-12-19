@@ -57,6 +57,9 @@ const api = {
     cancelTranscription: () => ipcRenderer.send('voice:cancel-transcription'),
     onPushToTalk: (listener: () => void) => { const callback = () => listener(); ipcRenderer.on('voice:push-to-talk', callback); return () => ipcRenderer.removeListener('voice:push-to-talk', callback); },
   },
+  reminders: {
+    onDelivered: (listener: (value: { title: string; missed: boolean }) => void) => { const callback = (_event: Electron.IpcRendererEvent, value: { title: string; missed: boolean }) => listener(value); ipcRenderer.on('reminder:delivered', callback); return () => ipcRenderer.removeListener('reminder:delivered', callback); },
+  },
   uia: { status: () => ipcRenderer.invoke('uia:status') },
   window: {
     moveBy: (x: number, y: number) => ipcRenderer.send('window:move-by', x, y),

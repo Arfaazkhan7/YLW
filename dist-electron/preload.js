@@ -58,6 +58,9 @@ const api = {
         cancelTranscription: () => electron_1.ipcRenderer.send('voice:cancel-transcription'),
         onPushToTalk: (listener) => { const callback = () => listener(); electron_1.ipcRenderer.on('voice:push-to-talk', callback); return () => electron_1.ipcRenderer.removeListener('voice:push-to-talk', callback); },
     },
+    reminders: {
+        onDelivered: (listener) => { const callback = (_event, value) => listener(value); electron_1.ipcRenderer.on('reminder:delivered', callback); return () => electron_1.ipcRenderer.removeListener('reminder:delivered', callback); },
+    },
     uia: { status: () => electron_1.ipcRenderer.invoke('uia:status') },
     window: {
         moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),

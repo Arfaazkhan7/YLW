@@ -7,6 +7,7 @@ import {
   Menu,
   nativeImage,
   net,
+  Notification,
   protocol,
   Tray,
 } from 'electron';
@@ -22,6 +23,7 @@ import { RestrictedFilesystemPolicy } from './local/filesystem-policy';
 import { isTrustedIpcSender } from './local/ipc-guard';
 import { LocalSkills } from './tasks/local-skills';
 import { WorkflowEngine } from './tasks/workflow-engine';
+import { ReminderStore } from './tasks/reminder-store';
 import { SpatialCoordinateEngine } from './spatial/coordinate-engine';
 import { LocalInteractionController } from './spatial/interaction-controller';
 import { LocalRecognizer } from './voice/local-recognizer';
@@ -47,6 +49,7 @@ let localRecognizer: LocalRecognizer;
 let recognitionController: AbortController | undefined;
 let registeredPushToTalkShortcut: string | undefined;
 let uiAutomation: UiAutomationService;
+let reminders: ReminderStore;
 const pendingTaskConfirmations = new Set<string>();
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
@@ -95,7 +98,11 @@ app.whenReady().then(() => {
   securityEngine = new SecurityEngine();
   filesystemPolicy = new RestrictedFilesystemPolicy();
   uiAutomation = new UiAutomationService();
-  workflowEngine = new WorkflowEngine(securityEngine, new LocalSkills(filesystemPolicy, uiAutomation), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
+  reminders = new ReminderStore(join(app.getPath('userData'), 'ylw-reminders.json'), (reminder) => {
+    if (Notification.isSupported()) new Notification({ title: reminder.missed ? 'Missed YLW reminder' : 'YLW reminder', body: reminder.title }).show();
+    companion?.get()?.webContents.send('reminder:delivered', { title: reminder.title, missed: Boolean(reminder.missed) });
+  });
+  workflowEngine = new WorkflowEngine(securityEngine, new LocalSkills(filesystemPolicy, uiAutomation, reminders), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
   spatial = new SpatialCoordinateEngine();
   interactionController = new LocalInteractionController(spatial, (state) => companion?.get()?.webContents.send('spatial:state', state));
   localRecognizer = new LocalRecognizer();
@@ -220,7 +227,7 @@ function captureDevelopmentRenderer(window: BrowserWindow, url: string): void {
   }, delay);
 }
 
-app.on('before-quit', () => { quitting = true; uiAutomation?.dispose(); });
+app.on('before-quit', () => { quitting = true; uiAutomation?.dispose(); reminders?.dispose(); });
 app.on('will-quit', () => globalShortcut.unregisterAll());
 
 function registerIpc(): void {
@@ -329,7 +336,9 @@ function registerIpc(): void {
       type: 'warning' as const,
       title: 'Confirm local action',
       message: `Allow YLW to perform ${step.toolId}?`,
-      detail: 'This action affects your computer. Review the requested action before continuing.',
+      detail: step.toolId === 'file.delete' && typeof step.input.path === 'string'
+        ? `Move this approved item to the recycle bin?\n${step.input.path}`
+        : `This action affects your computer. Requested tool: ${step.toolId}.`,
       buttons: ['Cancel', 'Allow once'],
       defaultId: 0,
       cancelId: 0,

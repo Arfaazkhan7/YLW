@@ -18,6 +18,11 @@ export type LocalEntities = {
   searchQuery?: string;
   browser?: 'chrome' | 'edge';
   profileId?: string;
+  reminderTitle?: string;
+  reminderDueAt?: string;
+  reminderId?: string;
+  source?: string;
+  destination?: string;
 };
 
 export type LocalIntent = {

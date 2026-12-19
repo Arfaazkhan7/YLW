@@ -1,5 +1,5 @@
 import { Notification, shell } from 'electron';
-import { copyFile, mkdir, readdir, readFile, rename, stat } from 'node:fs/promises';
+import { copyFile, mkdir, open, readdir, readFile, rename, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -10,6 +10,7 @@ import type { AppSettings } from '../settings';
 import type { SkillResult } from './types';
 import type { UiAutomationRequest, UiAutomationService } from '../native/uia-service';
 import { discoverBrowserProfiles, isSafeProfileId, type BrowserId } from './browser-profiles';
+import type { ReminderStore } from './reminder-store';
 
 const APPS: Record<string, { exe: string; paths?: string[] }> = {
   calculator: { exe: 'calc.exe' }, notepad: { exe: 'notepad.exe' }, explorer: { exe: 'explorer.exe' }, 'file explorer': { exe: 'explorer.exe' }, edge: { exe: 'msedge.exe' },
@@ -18,16 +19,23 @@ const APPS: Record<string, { exe: string; paths?: string[] }> = {
 };
 
 export class LocalSkills {
-  constructor(private readonly policy: RestrictedFilesystemPolicy, private readonly automation?: UiAutomationService) {}
+  constructor(private readonly policy: RestrictedFilesystemPolicy, private readonly automation?: UiAutomationService, private readonly reminders?: ReminderStore) {}
   async execute(id: string, input: Record<string, unknown>, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
     if (signal.aborted) throw new Error('Cancelled.');
     if (id === 'application.open') return this.open(String(input.application), signal);
     if (id === 'application.discover') return this.discover();
     if (id === 'browser.open-public') return this.url(String(input.url), input.browser, input.profileId, signal);
     if (id === 'browser.discover-profiles') return this.browserProfiles(signal);
+    if (id === 'reminder.list') { const reminders = this.reminders?.list() ?? []; return { verified: Boolean(this.reminders), message: reminders.length ? `Active reminders: ${reminders.map((item) => `${item.title} (${item.id}, ${new Date(item.dueAt).toLocaleString()})`).join('; ')}` : 'No active reminders.', data: { reminders } }; }
+    if (id === 'reminder.create') { if (!this.reminders) return { verified: false, message: 'Local reminder storage is unavailable.' }; const reminder = this.reminders.create(input.title, input.dueAt); return { verified: true, message: `Reminder set for ${new Date(reminder.dueAt).toLocaleString()}: ${reminder.title}.`, data: { reminder } }; }
+    if (id === 'reminder.edit') { if (!this.reminders) return { verified: false, message: 'Local reminder storage is unavailable.' }; const reminder = this.reminders.edit(input.id, input.title, input.dueAt); return { verified: true, message: `Reminder updated for ${new Date(reminder.dueAt).toLocaleString()}: ${reminder.title}.`, data: { reminder } }; }
+    if (id === 'reminder.cancel') { if (!this.reminders) return { verified: false, message: 'Local reminder storage is unavailable.' }; const cancelled = this.reminders.cancel(input.id); return { verified: cancelled, message: cancelled ? 'Reminder cancelled.' : 'That pending reminder was not found.' }; }
     if (id === 'file.search') return this.search(String(input.root), String(input.query ?? ''), settings, signal);
     if (id === 'file.read-selected') return this.read(String(input.path), settings, signal);
     if (id === 'file.create-folder') return this.folder(String(input.path), settings);
+    if (id === 'file.create-empty') return this.createEmpty(String(input.path), settings);
+    if (id === 'file.open') return this.openFile(String(input.path), settings);
+    if (id === 'file.delete') return this.deleteFile(String(input.path), settings, signal);
     if (id === 'file.copy' || id === 'file.move' || id === 'file.rename') return this.transfer(String(input.source), String(input.destination), settings, id !== 'file.copy');
     if (id === 'system.info') return { verified: true, message: 'Local system information collected.', data: { cpu: cpus().map(({ model, speed }) => ({ model, speed })), totalMemory: totalmem(), freeMemory: freemem() } };
     if (id === 'notification.show') { new Notification({ title: String(input.title), body: String(input.body) }).show(); return { verified: true, message: 'Desktop notification displayed.' }; }
@@ -80,6 +88,9 @@ export class LocalSkills {
   private async search(root: string, query: string, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> { const allowed = this.policy.evaluate(root, settings.allowedDirectories, 'search'); if (!allowed.allowed || !allowed.canonicalPath) return { verified: false, message: allowed.reason }; const results: string[] = []; await scan(allowed.canonicalPath, query.toLowerCase(), signal, results, 0); return { verified: true, message: `Found ${results.length} local result(s).`, data: { results } }; }
   private async read(value: string, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> { const allowed = this.policy.evaluate(value, settings.allowedDirectories, 'read'); if (!allowed.allowed || !allowed.canonicalPath) return { verified: false, message: allowed.reason }; if (!['.txt', '.md', '.json', '.csv', '.log'].includes(extname(allowed.canonicalPath).toLowerCase())) return { verified: false, message: 'Only approved text formats may be read.' }; if (signal.aborted) throw new Error('Cancelled.'); const info = await stat(allowed.canonicalPath); if (info.size > 1_000_000) return { verified: false, message: 'File exceeds the 1 MB read limit.' }; return { verified: true, message: `Read ${basename(allowed.canonicalPath)} locally.`, data: { content: await readFile(allowed.canonicalPath, 'utf8') } }; }
   private async folder(value: string, settings: AppSettings): Promise<SkillResult> { const allowed = this.policy.evaluate(value, settings.allowedDirectories, 'create'); if (!allowed.allowed || !allowed.canonicalPath) return { verified: false, message: allowed.reason }; await mkdir(allowed.canonicalPath); return { verified: existsSync(allowed.canonicalPath), message: `Created ${basename(allowed.canonicalPath)}.` }; }
+  private async createEmpty(value: string, settings: AppSettings): Promise<SkillResult> { const allowed = this.policy.evaluate(value, settings.allowedDirectories, 'create'); if (!allowed.allowed || !allowed.canonicalPath) return { verified: false, message: allowed.reason }; const handle = await open(allowed.canonicalPath, 'wx'); await handle.close(); return { verified: existsSync(allowed.canonicalPath), message: `Created ${basename(allowed.canonicalPath)} without overwriting another file.` }; }
+  private async openFile(value: string, settings: AppSettings): Promise<SkillResult> { const allowed = this.policy.evaluate(value, settings.allowedDirectories, 'read'); if (!allowed.allowed || !allowed.canonicalPath) return { verified: false, message: allowed.reason }; if (!existsSync(allowed.canonicalPath)) return { verified: false, message: 'The requested file or folder was not found.' }; const error = await shell.openPath(allowed.canonicalPath); return error ? { verified: false, message: error } : { verified: false, partial: true, message: 'The approved item was handed to Windows; the target application opening it was not verified.' }; }
+  private async deleteFile(value: string, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> { const allowed = this.policy.evaluate(value, settings.allowedDirectories, 'delete'); if (!allowed.allowed || !allowed.canonicalPath) return { verified: false, message: allowed.reason }; if (signal.aborted) throw new Error('Cancelled.'); await shell.trashItem(allowed.canonicalPath); return { verified: !existsSync(allowed.canonicalPath), message: `Moved ${basename(allowed.canonicalPath)} to the recycle bin.` }; }
   private async transfer(source: string, destination: string, settings: AppSettings, move: boolean): Promise<SkillResult> { const from = this.policy.evaluate(source, settings.allowedDirectories, 'read'); const to = this.policy.evaluate(destination, settings.allowedDirectories, 'copy'); if (!from.allowed || !from.canonicalPath) return { verified: false, message: from.reason }; if (!to.allowed || !to.canonicalPath) return { verified: false, message: to.reason }; if (existsSync(to.canonicalPath)) return { verified: false, message: 'Destination exists; overwrite is blocked.' }; if (move) await rename(from.canonicalPath, to.canonicalPath); else await copyFile(from.canonicalPath, to.canonicalPath); return { verified: existsSync(to.canonicalPath), message: `${move ? 'Moved' : 'Copied'} ${basename(to.canonicalPath)}.` }; }
 }
 function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === 'object' && !Array.isArray(value); }

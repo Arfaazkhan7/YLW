@@ -34,10 +34,12 @@ const definitions: LocalToolDefinition[] = [
   tool('file.search', 'Search approved directory', 'file-access', 'permission', searchInput),
   tool('file.read-selected', 'Read explicitly selected file', 'file-access', 'permission', pathInput),
   tool('file.create-folder', 'Create folder', 'file-access', 'permission', pathInput),
+  tool('file.create-empty', 'Create empty file without overwrite', 'file-access', 'permission', pathInput),
+  tool('file.open', 'Open approved file or folder', 'file-access', 'permission', pathInput),
   tool('file.copy', 'Copy file', 'file-access', 'permission', pairInput),
   tool('file.move', 'Move file', 'file-access', 'permission', pairInput),
   tool('file.rename', 'Rename file', 'file-access', 'permission', pairInput),
-  tool('file.delete', 'Delete file', 'file-access', 'confirmation', pathInput),
+  tool('file.delete', 'Move approved item to recycle bin', 'file-access', 'confirmation', pathInput),
   tool('system.volume', 'Adjust volume', 'system-control', 'low', (value) => object(value) && typeof value.level === 'number' && value.level >= 0 && value.level <= 100),
   tool('system.info', 'Read local CPU and RAM information', 'system-control', 'low', (value) => object(value)),
   tool('notification.show', 'Show desktop notification', 'application-control', 'low', notificationInput),
@@ -53,7 +55,10 @@ const definitions: LocalToolDefinition[] = [
   tool('automation.select-tab', 'Select an identified accessible tab', 'application-control', 'low', automationTarget),
   tool('automation.window-state', 'Change an identified window state', 'application-control', 'low', automationWindowState),
   tool('system.sensitive', 'Sensitive system operation', 'system-control', 'confirmation', object),
-  tool('reminder.create', 'Create reminder', 'application-control', 'permission', (value) => object(value) && text(value.title)),
+  tool('reminder.create', 'Create local reminder', 'application-control', 'permission', (value) => object(value) && text(value.title) && typeof value.dueAt === 'number' && Number.isSafeInteger(value.dueAt)),
+  tool('reminder.list', 'List local reminders', 'application-control', 'low', object),
+  tool('reminder.edit', 'Edit local reminder', 'application-control', 'permission', (value) => object(value) && text(value.id) && text(value.title) && typeof value.dueAt === 'number' && Number.isSafeInteger(value.dueAt)),
+  tool('reminder.cancel', 'Cancel local reminder', 'application-control', 'permission', (value) => object(value) && text(value.id)),
 ];
 
 export class SafeToolRegistry {

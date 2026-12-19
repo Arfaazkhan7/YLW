@@ -13,6 +13,7 @@ const filesystem_policy_1 = require("./local/filesystem-policy");
 const ipc_guard_1 = require("./local/ipc-guard");
 const local_skills_1 = require("./tasks/local-skills");
 const workflow_engine_1 = require("./tasks/workflow-engine");
+const reminder_store_1 = require("./tasks/reminder-store");
 const coordinate_engine_1 = require("./spatial/coordinate-engine");
 const interaction_controller_1 = require("./spatial/interaction-controller");
 const local_recognizer_1 = require("./voice/local-recognizer");
@@ -37,6 +38,7 @@ let localRecognizer;
 let recognitionController;
 let registeredPushToTalkShortcut;
 let uiAutomation;
+let reminders;
 const pendingTaskConfirmations = new Set();
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
@@ -80,7 +82,12 @@ electron_1.app.whenReady().then(() => {
     securityEngine = new security_engine_1.SecurityEngine();
     filesystemPolicy = new filesystem_policy_1.RestrictedFilesystemPolicy();
     uiAutomation = new uia_service_1.UiAutomationService();
-    workflowEngine = new workflow_engine_1.WorkflowEngine(securityEngine, new local_skills_1.LocalSkills(filesystemPolicy, uiAutomation), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
+    reminders = new reminder_store_1.ReminderStore((0, node_path_1.join)(electron_1.app.getPath('userData'), 'ylw-reminders.json'), (reminder) => {
+        if (electron_1.Notification.isSupported())
+            new electron_1.Notification({ title: reminder.missed ? 'Missed YLW reminder' : 'YLW reminder', body: reminder.title }).show();
+        companion?.get()?.webContents.send('reminder:delivered', { title: reminder.title, missed: Boolean(reminder.missed) });
+    });
+    workflowEngine = new workflow_engine_1.WorkflowEngine(securityEngine, new local_skills_1.LocalSkills(filesystemPolicy, uiAutomation, reminders), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
     spatial = new coordinate_engine_1.SpatialCoordinateEngine();
     interactionController = new interaction_controller_1.LocalInteractionController(spatial, (state) => companion?.get()?.webContents.send('spatial:state', state));
     localRecognizer = new local_recognizer_1.LocalRecognizer();
@@ -214,7 +221,7 @@ function captureDevelopmentRenderer(window, url) {
         }).catch((error) => console.error('[YLW] Renderer capture failed', error));
     }, delay);
 }
-electron_1.app.on('before-quit', () => { quitting = true; uiAutomation?.dispose(); });
+electron_1.app.on('before-quit', () => { quitting = true; uiAutomation?.dispose(); reminders?.dispose(); });
 electron_1.app.on('will-quit', () => electron_1.globalShortcut.unregisterAll());
 function registerIpc() {
     electron_1.ipcMain.handle('settings:get', (event) => { assertTrustedSender(event); return settings.get(); });

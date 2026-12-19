@@ -65,12 +65,20 @@ function planStep(intent: LocalIntent): TaskStep | undefined {
   if (intent.kind === 'application-control' && action === 'inspect-foreground') { toolId = 'automation.inspect-foreground'; }
   else if (intent.kind === 'application-control' && action === 'inspect-controls') { toolId = 'automation.inspect-controls'; }
   else if (intent.kind === 'application-control' && action === 'focus-window') { toolId = 'automation.focus-window'; }
+  else if (intent.kind === 'application-control' && (action === 'minimize' || action === 'maximize' || action === 'restore')) { toolId = 'automation.window-state'; input = { target: { controlType: 'window' }, windowState: action === 'restore' ? 'normal' : action }; }
   else if (intent.kind === 'application-control' && action !== 'close' && e.application) { toolId = 'application.open'; input = { application: e.application }; }
   else if (intent.kind === 'browser-operation' && action === 'discover-profiles') { toolId = 'browser.discover-profiles'; }
   else if (intent.kind === 'browser-operation' && e.website) { toolId = 'browser.open-public'; input = { url: /^https?:\/\//i.test(e.website) ? e.website : `https://${e.website}`, ...(e.browser ? { browser: e.browser } : {}), ...(e.profileId ? { profileId: e.profileId } : {}) }; }
   else if (intent.kind === 'file-search' && e.folder) { toolId = 'file.search'; input = { root: e.folder, query: e.fileName ?? '' }; }
   else if (intent.kind === 'file-operation' && action === 'read' && e.fileName) { toolId = 'file.read-selected'; input = { path: e.fileName }; }
-  else if (intent.kind === 'reminder') { toolId = 'reminder.create'; input = { title: e.searchQuery ?? 'YLW reminder' }; }
+  else if (intent.kind === 'file-operation' && (action === 'create' || action === 'create-folder') && e.fileName) { toolId = action === 'create-folder' ? 'file.create-folder' : 'file.create-empty'; input = { path: e.fileName }; }
+  else if (intent.kind === 'file-operation' && action === 'delete' && e.fileName) { toolId = 'file.delete'; input = { path: e.fileName }; }
+  else if (intent.kind === 'file-operation' && action === 'open' && e.fileName) { toolId = 'file.open'; input = { path: e.fileName }; }
+  else if (intent.kind === 'file-operation' && ['copy', 'move', 'rename'].includes(action ?? '') && e.source && e.destination) { toolId = `file.${action}`; input = { source: e.source, destination: e.destination }; }
+  else if (intent.kind === 'reminder' && action === 'list-reminders') { toolId = 'reminder.list'; }
+  else if (intent.kind === 'reminder' && action === 'cancel-reminder' && e.reminderId) { toolId = 'reminder.cancel'; input = { id: e.reminderId }; }
+  else if (intent.kind === 'reminder' && action === 'edit-reminder' && e.reminderId && e.reminderTitle && e.reminderDueAt) { toolId = 'reminder.edit'; input = { id: e.reminderId, title: e.reminderTitle, dueAt: Date.parse(e.reminderDueAt) }; }
+  else if (intent.kind === 'reminder' && action === 'create-reminder' && e.reminderTitle && e.reminderDueAt) { toolId = 'reminder.create'; input = { title: e.reminderTitle, dueAt: Date.parse(e.reminderDueAt) }; }
   if (!toolId) return undefined;
   return { id: randomUUID(), toolId, input, attempts: 0, status: 'pending' };
 }

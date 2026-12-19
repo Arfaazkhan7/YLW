@@ -53,6 +53,7 @@ declare global {
         cancelTranscription: () => void;
         onPushToTalk: (listener: () => void) => () => void;
       };
+      reminders: { onDelivered: (listener: (value: { title: string; missed: boolean }) => void) => () => void; };
       uia: { status: () => Promise<{ available: boolean; activeRequests: number }>; };
       window: {
         moveBy: (x: number, y: number) => void;

@@ -23,6 +23,18 @@ const { discoverBrowserProfiles, isSafeProfileId } = require('../dist-electron/t
     assert.equal(read.data.content, 'local only');
     const copy = await skills.execute('file.copy', { source: path.join(root, 'alpha.txt'), destination: path.join(root, 'copy.txt') }, settings, controller.signal);
     assert.equal(copy.verified, true); assert.equal(fs.readFileSync(path.join(root, 'copy.txt'), 'utf8'), 'local only');
+    const created = await skills.execute('file.create-empty', { path: path.join(root, 'new.txt') }, settings, controller.signal);
+    assert.equal(created.verified, true); assert.equal(fs.statSync(path.join(root, 'new.txt')).size, 0);
+    await assert.rejects(() => skills.execute('file.create-empty', { path: path.join(root, 'new.txt') }, settings, controller.signal));
+    const policy = new RestrictedFilesystemPolicy();
+    assert.equal(policy.evaluate(root, [root], 'delete').allowed, false);
+    assert.equal(policy.evaluate(path.join(root, 'new.txt'), [root], 'delete').allowed, true);
+    assert.equal(policy.evaluate(path.join(root, '..', 'outside.txt'), [root], 'delete').allowed, false);
+    const fileIntent = new LocalIntentRouter().route('create file "D:\\Work\\notes.txt"');
+    assert.equal(fileIntent.kind, 'file-operation');
+    assert.equal(fileIntent.entities.fileName, 'D:\\Work\\notes.txt');
+    const windowPlan = new WorkflowEngine(new SecurityEngine(), { execute: async () => ({ verified: true, message: 'ok' }) }, () => ({ applicationControlEnabled: true }), () => {}).plan(new LocalIntentRouter().route('maximize active window'));
+    assert.equal(windowPlan.steps[0].toolId, 'automation.window-state');
     const blocked = await skills.execute('file.read-selected', { path: path.join(root, '..', 'outside.txt') }, settings, controller.signal);
     assert.equal(blocked.verified, false);
     assert.equal(new SafeToolRegistry().validate('shell.exec', {}).tool, undefined);

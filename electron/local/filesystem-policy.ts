@@ -15,7 +15,7 @@ export class RestrictedFilesystemPolicy {
     if (!canonical) return { allowed: false, reason: 'Path canonicalization failed or a symlink/junction was detected.' };
     const roots = approvedRoots.filter((root): root is string => typeof root === 'string').map(canonicalPath).filter((root): root is string => Boolean(root));
     if (!roots.some((root) => inside(root, canonical))) return { allowed: false, reason: 'Path is outside the approved directories.' };
-    if (operation === 'delete') return { allowed: false, canonicalPath: canonical, reason: 'Deletion requires a future confirmed executor and is blocked in Phase 2.' };
+    if (operation === 'delete' && (!existsSync(canonical) || roots.includes(canonical))) return { allowed: false, reason: 'Only existing items below an approved root may be moved to the recycle bin.' };
     return { allowed: true, canonicalPath: canonical, reason: 'Path is inside an approved directory.' };
   }
 }

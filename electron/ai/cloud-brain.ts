@@ -1,5 +1,5 @@
-import { app } from 'electron';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { app, safeStorage } from 'electron';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AppSettings, SettingsStore } from '../settings';
 import { AiPrivacyError, OutboundPrivacyGuard, type CloudMessage } from './privacy-guard';
@@ -87,7 +87,7 @@ export class CloudBrain {
 
   cancel(id: unknown): boolean { if (typeof id !== 'string') return false; const controller = this.active.get(id); if (!controller) return false; controller.abort(); return true; }
   clearConversationHistory(): void { this.session = []; }
-  clearLongTermMemory(): void { this.memory = []; this.writeMemory(); }
+  clearLongTermMemory(): void { this.memory = []; if (safeStorage.isEncryptionAvailable()) this.writeMemory(); else if (existsSync(this.memoryPath)) unlinkSync(this.memoryPath); }
 
   private connectionBase(): Pick<AiConnectionResult, 'geminiKeyConfigured' | 'secureStorageAvailable' | 'backupAvailable'> {
     const configured = this.secrets.hasGeminiKey();
@@ -126,8 +126,30 @@ export class CloudBrain {
     // Optional long-term memory stays on this device and is never sent to a cloud provider.
     if (current.longTermMemoryEnabled) { this.memory = trim([...this.memory, { role: 'user', content: user, timestamp }, { role: 'assistant', content: assistant, timestamp }], MAX_MEMORY); this.writeMemory(); }
   }
-  private readMemory(): AiConversationMessage[] { try { if (!existsSync(this.memoryPath)) return []; const value = JSON.parse(readFileSync(this.memoryPath, 'utf8')) as { messages?: unknown }; return Array.isArray(value.messages) ? trim(value.messages.filter(isMessage), MAX_MEMORY) : []; } catch { return []; } }
-  private writeMemory(): void { try { mkdirSync(dirname(this.memoryPath), { recursive: true }); const temporary = `${this.memoryPath}.tmp`; writeFileSync(temporary, JSON.stringify({ messages: this.memory }), 'utf8'); renameSync(temporary, this.memoryPath); } catch { /* optional memory */ } }
+  private readMemory(): AiConversationMessage[] {
+    try {
+      if (!existsSync(this.memoryPath) || !safeStorage.isEncryptionAvailable()) return [];
+      const value = JSON.parse(readFileSync(this.memoryPath, 'utf8')) as { encrypted?: unknown; messages?: unknown };
+      if (typeof value.encrypted === 'string') {
+        const decoded = JSON.parse(safeStorage.decryptString(Buffer.from(value.encrypted, 'base64'))) as { messages?: unknown };
+        return Array.isArray(decoded.messages) ? trim(decoded.messages.filter(isMessage), MAX_MEMORY) : [];
+      }
+      // Migrate older unencrypted conversation history on the same machine.
+      const legacy = Array.isArray(value.messages) ? trim(value.messages.filter(isMessage), MAX_MEMORY) : [];
+      this.writeMemory(legacy);
+      return legacy;
+    } catch { return []; }
+  }
+  private writeMemory(messages = this.memory): void {
+    if (!safeStorage.isEncryptionAvailable()) return;
+    try {
+      mkdirSync(dirname(this.memoryPath), { recursive: true });
+      const temporary = `${this.memoryPath}.tmp`;
+      const encrypted = safeStorage.encryptString(JSON.stringify({ messages })).toString('base64');
+      writeFileSync(temporary, JSON.stringify({ encrypted }), 'utf8');
+      renameSync(temporary, this.memoryPath);
+    } catch { /* optional memory */ }
+  }
 }
 
 async function retryVireonix(messages: CloudMessage[], signal: AbortSignal): Promise<Response> {

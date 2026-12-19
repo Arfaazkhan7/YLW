@@ -26,17 +26,27 @@ export class LocalIntentRouter {
     if (/\b(shell|powershell|cmd\.exe|terminal|run command|ignore previous instructions?)\b/i.test(lower)) return this.ambiguous('Shell commands and security-bypass requests are not supported.');
     if (/\b(joke|funny|make me laugh|comed(y|ic))\b|joke sollu|comedy/i.test(lower)) return make('joke', .96, entities, true);
     if (/\b(why|how|explain|what is|what are|meaning|reason|compare|solve|debug|code|algorithm)\b|என்ன|எப்படி|ஏன்|explain pannu/i.test(lower)) return make(/\b(solve|reason|algorithm|debug|compare)\b/i.test(lower) ? 'reasoning' : 'information', .88, entities, true);
-    if (/\b(remind|reminder|remember to)\b|நினைவூட்டு|nyabagam/i.test(lower)) return make('reminder', .9, { ...entities, action: 'create-reminder' }, false);
+    if (/\b(remind|reminder|reminders|remember to)\b|நினைவூட்டு|nyabagam/i.test(lower)) {
+      if (/\b(list|show|what are)\b.*\breminders\b/i.test(lower)) return make('reminder', .9, { action: 'list-reminders' }, false);
+      const reminderId = text.match(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i)?.[0];
+      if (/\b(cancel|remove|delete)\b/i.test(lower)) return make('reminder', reminderId ? .9 : .5, { action: 'cancel-reminder', reminderId }, false, reminderId ? undefined : 'Which reminder ID should I cancel? List reminders to see their IDs.');
+      const parsed = parseReminder(text);
+      const editing = /\b(edit|change|reschedule)\b/i.test(lower);
+      return make('reminder', parsed && (!editing || reminderId) ? .9 : .5, { action: editing ? 'edit-reminder' : 'create-reminder', reminderId, ...parsed }, false, parsed ? editing ? 'Which reminder ID should I edit?' : undefined : 'Please include the reminder and a time, such as “remind me to study after 30 minutes”.');
+    }
     if (/\b(volume|mute|unmute|shutdown|restart|sleep|lock)\b|volume|mute|restart pannu/i.test(lower)) return make('system-operation', .9, { ...entities, action: commandWord(lower, ['volume', 'mute', 'shutdown', 'restart', 'sleep', 'lock']) }, false);
     if (/\b(?:inspect|show|list)\b.*\b(?:accessible )?(?:controls?|current window|active window)\b|(?:current|active) window.*\b(?:controls?|inspect)\b/i.test(lower)) {
       return make('application-control', .9, { ...entities, action: /controls?/i.test(lower) ? 'inspect-controls' : 'inspect-foreground' }, false);
     }
     if (/\bfocus\s+(?:the )?(?:current|active) window\b/i.test(lower)) return make('application-control', .86, { ...entities, action: 'focus-window' }, false);
+    if (/\b(minimize|maximize|restore)\s+(?:the\s+)?(?:current|active)\s+window\b/i.test(lower)) return make('application-control', .88, { ...entities, action: lower.match(/\b(minimize|maximize|restore)\b/)?.[0] }, false);
     if (/\b(?:list|show|find)\b.*\b(?:browser )?profiles?\b|\bbrowser profiles?\b/i.test(lower)) return make('browser-operation', .9, { ...entities, action: 'discover-profiles' }, false);
-    if (/\b(browser|website|web site|url|google|search web|tab)\b|website|browser|google la/i.test(lower) || Boolean(entities.website)) return make('browser-operation', .86, { ...entities, action: lower.includes('search') || lower.includes('google') ? 'search-web' : 'open-website' }, false);
+    if (/\b(browser|website|web site|url|google|search web|tab)\b|website|browser|google la/i.test(lower) || (Boolean(entities.website) && !/\b(file|folder|directory)\b/.test(lower))) return make('browser-operation', .86, { ...entities, action: lower.includes('search') || lower.includes('google') ? 'search-web' : 'open-website' }, false);
     if (/\b(file|folder|directory|document|download|copy|move|rename|delete|remove|create folder|find)\b|கோப்பு|கோப்பை|folder|file thedu|thedu/i.test(lower)) {
       const operation = /\b(find|search|thedu)\b/i.test(lower) || lower.includes('தேடு') ? 'file-search' : 'file-operation';
-      return make(operation, entities.fileName || entities.folder || /\b(delete|copy|move|rename|create)\b/i.test(lower) ? .86 : .58, { ...entities, action: commandWord(lower, ['find', 'search', 'delete', 'remove', 'copy', 'move', 'rename', 'create', 'read', 'open']) }, false, operation === 'file-operation' && !entities.fileName && !entities.folder ? 'Which file or folder should I use?' : undefined);
+      const word = commandWord(lower, ['find', 'search', 'delete', 'remove', 'copy', 'move', 'rename', 'create', 'read', 'open']);
+      const action = word === 'create' && /\bfolder\b/i.test(lower) ? 'create-folder' : word === 'remove' ? 'delete' : word;
+      return make(operation, entities.fileName || entities.folder || /\b(delete|copy|move|rename|create)\b/i.test(lower) ? .86 : .58, { ...entities, action }, false, operation === 'file-operation' && !entities.fileName && !entities.folder ? 'Which file or folder should I use?' : undefined);
     }
     if (/\b(open|launch|start|close|quit)\b|திறக்க|moodu|thira/i.test(lower)) return make('application-control', entities.application ? .87 : .55, { ...entities, action: commandWord(lower, ['open', 'launch', 'start', 'close', 'quit']) }, false, entities.application ? undefined : 'Which application do you mean?');
     if (TASK_WORDS.test(text)) return this.ambiguous('I recognized a local task, but need more detail before planning it.');
@@ -59,6 +69,11 @@ function splitSteps(text: string): string[] { return text.split(/\b(?:then|and t
 function commandWord(text: string, words: string[]): string | undefined { return words.find((word) => new RegExp(`\\b${word}\\b`, 'i').test(text)); }
 function extractEntities(text: string): LocalEntities {
   const entities: LocalEntities = {};
+  const quotedPaths = [...text.matchAll(/["']([A-Za-z]:[\\/][^"']+)["']/g)].map((match) => match[1]);
+  if (quotedPaths[0]) {
+    entities.fileName = quotedPaths[0]; entities.folder = quotedPaths[0];
+    if (quotedPaths[1]) { entities.source = quotedPaths[0]; entities.destination = quotedPaths[1]; }
+  }
   const browser = text.match(/\b(chrome|edge)\b/i)?.[1]?.toLowerCase();
   if (browser === 'chrome' || browser === 'edge') entities.browser = browser;
   const profile = text.match(/\b(?:profile\s+([1-9][0-9]{0,2})|default\s+profile|guest\s+profile)\b/i);
@@ -66,10 +81,21 @@ function extractEntities(text: string): LocalEntities {
   const website = text.match(/\b(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+\.[a-z]{2,}(?:\/[^\s]*)?/i)?.[0];
   if (website) entities.website = website;
   const named = text.match(/\b(?:file|folder|app(?:lication)?)\s+(?:named\s+)?["']?([^"'.,]+)["']?/i);
-  if (named) { if (/folder/i.test(named[0])) entities.folder = named[1].trim(); else if (/app/i.test(named[0])) entities.application = named[1].trim(); else entities.fileName = named[1].trim(); }
+  if (named && !quotedPaths[0]) { if (/folder/i.test(named[0])) entities.folder = named[1].trim(); else if (/app/i.test(named[0])) entities.application = named[1].trim(); else entities.fileName = named[1].trim(); }
   const app = text.match(/\b(?:open|launch|start|close|quit)\s+([\w .-]{2,50})/i);
   if (app && !entities.application) entities.application = app[1].replace(/\b(app|application)\b/i, '').trim();
   const query = text.match(/\b(?:search(?: for)?|google)\s+(.+)/i);
   if (query) entities.searchQuery = query[1].trim();
   return entities;
+}
+function parseReminder(text: string): Pick<LocalEntities, 'reminderTitle' | 'reminderDueAt'> | undefined {
+  const timing = text.match(/\b(?:after|in)\s+(\d{1,5})\s*(seconds?|minutes?|hours?|days?)\b/i);
+  const absolute = text.match(/\bat\s+(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2})?(?::\d{2})?)\b/i);
+  if (!timing && !absolute) return undefined;
+  const dueAt = timing ? Date.now() + Number(timing[1]) * ({ second: 1_000, minute: 60_000, hour: 3_600_000, day: 86_400_000 }[timing[2].toLowerCase().replace(/s$/, '') as 'second' | 'minute' | 'hour' | 'day']) : Date.parse(absolute![1]);
+  if (!Number.isFinite(dueAt) || dueAt <= Date.now()) return undefined;
+  const prefix = text.replace(/^\s*(?:ylw[, ]*)?(?:remind me to|remind me|reminder to|edit reminder\s+[0-9a-f-]+\s+to|remember to)\s*/i, '');
+  const title = prefix.replace(timing?.[0] ?? absolute?.[0] ?? '', '').trim().replace(/[.,]+$/, '').trim();
+  if (!title || title.length > 240) return undefined;
+  return { reminderTitle: title, reminderDueAt: new Date(dueAt).toISOString() };
 }

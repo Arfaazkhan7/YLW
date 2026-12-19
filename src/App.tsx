@@ -73,9 +73,11 @@ export default function App() {
   const activeChatRequest = useRef<string | null>(null);
   const activeLocalTask = useRef<string | null>(null);
   const speechRef = useRef<LocalSpeechController | null>(null);
+  const settingsRef = useRef<YlwSettings | null>(null);
+  settingsRef.current = settings;
   const recorderRef = useRef<PushToTalkRecorder | null>(null);
 
-  if (!speechRef.current) speechRef.current = new LocalSpeechController(() => ({ enabled: settings?.speechEnabled ?? false, muted: settings?.speechMuted ?? true, rate: settings?.speechRate ?? 1, volume: settings?.speechVolume ?? 0.85, voiceUri: settings?.speechVoiceUri }));
+  if (!speechRef.current) speechRef.current = new LocalSpeechController(() => ({ enabled: settingsRef.current?.speechEnabled ?? false, muted: settingsRef.current?.speechMuted ?? true, rate: settingsRef.current?.speechRate ?? 1, volume: settingsRef.current?.speechVolume ?? 0.85, voiceUri: settingsRef.current?.speechVoiceUri }));
 
   const refreshSettings = useCallback(() => {
     void window.ylw.settings.get().then(setSettings);
@@ -170,6 +172,11 @@ export default function App() {
       if (event.type === 'task-failed' || event.type === 'task-cancelled') say(event.message);
     });
     const stopPushToTalk = window.ylw.voice.onPushToTalk(() => { void toggleListening(); });
+    const stopReminder = window.ylw.reminders.onDelivered((value) => {
+      const announcement = `${value.missed ? 'Missed reminder' : 'Reminder'}: ${value.title}`;
+      say(announcement);
+      if (!settingsRef.current?.quietMode) speechRef.current?.speak(announcement, 1);
+    });
     void window.ylw.window.getWalkState().then((state) => {
       liveWalkStateRef.current = state;
       setWalkState(state);
@@ -186,6 +193,7 @@ export default function App() {
       stopAiStream();
       stopTaskEvents();
       stopPushToTalk();
+      stopReminder();
       window.clearTimeout(clearMessage.current);
       window.clearTimeout(clickTimer.current);
       window.clearTimeout(previewFallbackTimer.current);
@@ -644,12 +652,12 @@ export default function App() {
       {privacyDashboardOpen && (
         <section className="privacy-dashboard" ref={privacyDashboardRef} onPointerDown={stopPanelPointer} onPointerMove={stopPanelPointer} onPointerUp={stopPanelPointer} aria-label="YLW privacy and safety dashboard">
           <div className="settings-heading"><span>Privacy & safety</span><button aria-label="Close privacy dashboard" onClick={() => setPrivacyDashboardOpen(false)}>×</button></div>
-          <p className="privacy-note">All local task capabilities are off by default. Phase 2 validates mock tools only; it cannot execute desktop actions.</p>
+          <p className="privacy-note">Local task access is off by default. Enabled actions use the local permission and confirmation checks.</p>
           <label><input type="checkbox" checked={settings.fileAccessEnabled} onChange={(event) => updateSettings({ fileAccessEnabled: event.target.checked })} /> File access (approved folders only)</label>
           <label><input type="checkbox" checked={settings.browserAutomationEnabled} onChange={(event) => updateSettings({ browserAutomationEnabled: event.target.checked })} /> Browser automation</label>
           <label><input type="checkbox" checked={settings.applicationControlEnabled} onChange={(event) => updateSettings({ applicationControlEnabled: event.target.checked })} /> Application & system control</label>
           <label><input type="checkbox" checked={settings.screenCaptureEnabled} onChange={(event) => updateSettings({ screenCaptureEnabled: event.target.checked })} /> Screen capture (not implemented)</label>
-          <label><input type="checkbox" checked={settings.microphoneAccessEnabled} onChange={(event) => updateSettings({ microphoneAccessEnabled: event.target.checked })} /> Microphone access (not implemented)</label>
+          <label><input type="checkbox" checked={settings.microphoneAccessEnabled} onChange={(event) => updateSettings({ microphoneAccessEnabled: event.target.checked })} /> Microphone access for local push-to-talk</label>
           <label><input type="checkbox" checked={settings.localActivityHistoryEnabled} onChange={(event) => updateSettings({ localActivityHistoryEnabled: event.target.checked })} /> Keep redacted local activity history</label>
           <label><input type="checkbox" checked={settings.autonomousBehaviourEnabled} onChange={(event) => updateSettings({ autonomousBehaviourEnabled: event.target.checked })} /> Autonomous companion behaviour</label>
           <label><input type="checkbox" checked={settings.quietMode} onChange={(event) => { updateSettings({ quietMode: event.target.checked }); if (event.target.checked) speechRef.current?.stop(); }} /> Quiet mode</label>
