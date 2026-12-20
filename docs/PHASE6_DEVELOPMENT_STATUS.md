@@ -167,7 +167,7 @@ Acceptance was reviewed against the supplied final feature completion brief and 
 
 ### Latest evidence and limits
 
-The latest validated source checkpoint remains `bb05f83`. Prior evidence in this document records typecheck/build and the named Phase 2, Phase 3, Phase 5B, reminder, memory, settings, media, context, file, window, browser and YouTube smoke tests. Those historical results are not represented as rerun during this acceptance pass. No new runtime performance figures are available. The app must be started and left running in development mode for the final delivery; the development startup previously recorded is not proof it is currently running.
+At the start of this acceptance pass, the latest validated source checkpoint was `bb05f83`. The silent-recording guard and refreshed acceptance evidence were checkpointed as `34581fe` after typecheck, Phase 5B voice regression, and `git diff --check` passed. Earlier evidence in this document records the Phase 2, Phase 3, reminder, memory, settings, media, context, file, window, browser and YouTube tests. The specifically named tests above were rerun in this acceptance pass; other historical results are not represented as rerun. No new runtime performance figures are available. Development startup was retried after the checkpoint and still exits with Chromium cache/GPU cache access-denied errors; the app is not confirmed running.
 
 ### Consolidated user-side actions
 
