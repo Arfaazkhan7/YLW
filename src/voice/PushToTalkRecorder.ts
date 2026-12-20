@@ -18,6 +18,13 @@ export class PushToTalkRecorder {
     this.processor = undefined; this.stream = undefined; this.context = undefined;
     const samples = merge(this.chunks); this.chunks = [];
     if (samples.length < sampleRate / 4) throw new Error('Recording was too short. Hold push-to-talk and speak clearly.');
+    // Whisper can invent a short word for digital silence. Keep an entirely
+    // local energy gate ahead of inference so an empty/quiet capture is not
+    // submitted as a spoken chat command.
+    let energy = 0; let peak = 0;
+    for (const sample of samples) { const magnitude = Math.abs(sample); energy += sample * sample; peak = Math.max(peak, magnitude); }
+    const rms = Math.sqrt(energy / samples.length);
+    if (rms < 0.008 || peak < 0.025) throw new Error('No clear speech was detected. Check the microphone level and try again.');
     return toBase64(wav(samples, sampleRate));
   }
   cancel(): void { this.processor?.disconnect(); this.stream?.getTracks().forEach((track) => track.stop()); void this.context?.close(); this.chunks = []; this.processor = undefined; this.stream = undefined; this.context = undefined; }

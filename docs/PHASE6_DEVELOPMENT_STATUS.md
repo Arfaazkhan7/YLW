@@ -139,3 +139,60 @@ The Privacy Dashboard exposes active-app awareness, Focus Mode and interaction f
 After this increment, `npm.cmd run dev` was restarted and left running. Electron confirmed Observer VRM 0.x, 25 valid VRMA assets and a ready renderer scene. The stale-preload `onContext` error did not recur. Existing development CSP and VRM 0.x look-at/proxy warnings still appear. The app remains in development mode; no installer was generated.
 
 Voice environment check on this Windows device found only `Microsoft David Desktop` and `Microsoft Zira Desktop`, both `en-US`; no installed Tamil synthesis voice was found. `assets/models` is absent, so no offline model is bundled there. A working whisper.cpp executable/model path and actual microphone transcription remain unverified. No audio was recorded during this check.
+
+## Final feature completion and end-to-end acceptance — 2026-12-20
+
+Acceptance was reviewed against the supplied final feature completion brief and this status history. The development app is intended to remain un-packaged. No installer or Setup.exe was created. The repository was clean at the start of this acceptance pass, on `main` at checkpoint `bb05f83` (22 commits ahead of `origin/main`).
+
+### Acceptance matrix
+
+| Feature | Status | Evidence and remaining limitation |
+| --- | --- | --- |
+| Native Windows UI Automation and helper deployment | Implemented; controlled scenarios verified | Self-contained folder publish resolved the `PresentationNative_cor3.dll` issue. Controlled window and isolated browser smoke tests are recorded above. Broad app coverage and long-run lifecycle/performance measurement remain open. |
+| Chrome and Edge browser tabs | Implemented; isolated browser tests verified | Isolated profiles verified navigation and list/open/select/close. Full chat-to-action pipeline and normal-profile operation have not been verified. |
+| YouTube requested title/latest channel playback | Implemented; isolated signed-out Chrome verified | Recorded test observed matching Windows media title and Playing status. The YLW chat pipeline and Edge/general public-site variability remain unverified. |
+| Voice setup workflow | Not implemented | No user-facing microphone/model setup, download/cancellation flow, or verified live microphone transcription is evidenced. The local voice path is wired; this does not establish speech recognition. |
+| English, Tamil and mixed speech recognition | Blocked by missing configured dependencies and live input | No whisper.cpp executable/model or live microphone result. Tamil recognition is not verified. |
+| Local speech output | Partially implemented; Tamil unavailable | Windows voice check found David and Zira (`en-US`) only. No compatible local Tamil voice has been tested. |
+| Multi-step English/Tamil/Tanglish intelligence | Partially implemented | Sequential local workflows, dependency stopping, cancellation and per-step confirmation have regression evidence. Live multi-app, contextual, conditional, Tanglish and ambiguity-resolution acceptance is incomplete. |
+| Private memory | Implemented; storage and service tests verified | Electron protected-storage round trip and store operations passed. Actual panel, native export dialog, restart UI persistence and retention control acceptance remain open. Limit is 100 approved facts; memory is kept out of cloud context by design. |
+| Reminders | Implemented; scheduler verified | Persistence and one controlled scheduler firing are recorded. Native notification, spoken delivery, missed reminder and offline behavior through the running UI remain unverified. |
+| Desktop and file operations | Partially verified | Disposable Electron file operations and controlled WPF window discovery/focus/close passed. Chat confirmation, broad window actions, file open, permission rejection, protected paths and emergency-stop acceptance remain open. |
+| Media awareness and watch-together | Implemented in controlled media test; UI partially verified | Isolated Chrome fixture verified title, pause/resume and state transitions. Watch-together UI behavior, broader media players and cooldown behavior in the running UI remain open. |
+| Active-app awareness and breaks | Implemented; deterministic and native query checks recorded | Only process name and idle seconds are sampled. Monitor/UI runtime cost and visible comment/cooldown behavior have not been measured end to end. |
+| Observer and 25 VRMA assets | Assets load; visual acceptance pending | Development startup recorded a ready scene, 25 registered assets and zero registry issues. Individual animation, directional movement, boundaries, transitions and overlay stability need human visual confirmation. |
+| Settings and provider privacy | Partially verified | Gemini opt-in persistence was tested. Every visible setting, real cloud availability/failure, and offline workflows have not been exercised. Vireonix remains default; no mandatory paid service or local LLM is introduced. |
+| Runtime stability and performance | Not measured | No current CPU/RAM/GPU, idle/animation, helper lifecycle, monitor, or voice-processing measurements are recorded. Existing CSP and VRM 0.x look-at/proxy development warnings remain documented. |
+| Full renderer/Electron end-to-end acceptance | Not complete | Existing evidence is a mix of native smoke tests and service/regression tests. It does not demonstrate every actual chat, panel, confirmation and notification workflow. |
+
+### Latest evidence and limits
+
+The latest validated source checkpoint remains `bb05f83`. Prior evidence in this document records typecheck/build and the named Phase 2, Phase 3, Phase 5B, reminder, memory, settings, media, context, file, window, browser and YouTube smoke tests. Those historical results are not represented as rerun during this acceptance pass. No new runtime performance figures are available. The app must be started and left running in development mode for the final delivery; the development startup previously recorded is not proof it is currently running.
+
+### Consolidated user-side actions
+
+1. Approve or decline a trusted official whisper.cpp executable and multilingual model download after the exact source, license, model size and disk impact are presented. No download has been started.
+2. Select and test a microphone, grant recording permission, and speak English, Tamil and mixed Tamil-English phrases for real transcription tests.
+3. If visual acceptance is desired, use an interactive animation panel to review each Observer movement and animation. Until then those scenarios stay unverified.
+4. Grant explicit access before any test of a normal Chrome/Edge profile. Existing acceptance evidence uses disposable isolated profiles and does not inspect cookies, credentials or private history.
+5. Provide service availability/configuration for live Vireonix/Gemini checks where needed. No response should be fabricated when a provider is unavailable.
+
+No setup executable or packaged release was produced. This checkpoint is a truthful acceptance record, not a claim that all planned features have passed end-to-end acceptance.
+
+### Acceptance rerun after the initial matrix
+
+The following checks were rerun in this session on 2026-12-20:
+
+- `npm.cmd run typecheck` — passed.
+- `npm.cmd run build` — passed, including the self-contained native helper publish. Vite reported the existing CJS API deprecation and a 932 kB minified JavaScript chunk warning. No installer was generated.
+- `npm.cmd run test:phase2-security` — passed.
+- `npm.cmd run test:phase3-tasks` — passed.
+- `npm.cmd run test:phase5b-voice` — passed (availability/security only).
+- `npm.cmd run test:phase6-reminders` — passed (scheduler regression only).
+- `npm.cmd run test:phase6-memory` — passed (store/service regression only).
+- `npm.cmd run test:phase6-context-monitor` — passed (local app awareness, frequency and suppression regression).
+- `npm.cmd run test:phase6-media-monitor` — passed (permission, transition and duplicate suppression regression).
+
+`npm.cmd run dev` was attempted. Vite became ready and Electron logged Observer VRM 0.x and 25 valid VRMA assets with zero registry issues. Electron then logged Chromium cache access-denied/GPU-cache errors and exited; `concurrently` stopped Vite. The app was therefore not left running and renderer readiness was not verified in this attempt. Investigate the cache failure before treating development startup as accepted.
+
+Voice component decision: the user explicitly approved downloading the official whisper.cpp Windows CPU executable and multilingual `base` model. The official upstream release is v1.9.2; its Windows x64 release asset is `whisper-bin-x64.zip`. The executable archive SHA-256 matched `49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a`. The model downloaded from the ggml-org Hugging Face repository to `%LOCALAPPDATA%\YLW\voice\ggml-base.bin`, size 147,951,465 bytes (147.37 MiB); SHA-256 is `60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe`. The CPU executable loaded the model and processed a disposable generated silent WAV in about 1.9 seconds, but hallucinated `you` for silence. `PushToTalkRecorder` now rejects recordings below local RMS/peak thresholds before transcription; typecheck and the voice availability/security regression pass after this change. This is not live microphone or speech-language acceptance. The project's existing voice settings offer manual executable/model selection; microphone enumeration, input-level UI, model download progress/cancellation, and a speech recognition test workflow remain missing.
