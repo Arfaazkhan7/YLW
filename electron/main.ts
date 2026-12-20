@@ -552,7 +552,15 @@ function updateSettings(patch: Record<string, unknown>) {
   if (Object.prototype.hasOwnProperty.call(patch, 'autonomousWalking')) companion.setAutonomousWalking(next.autonomousWalking);
   if (Object.prototype.hasOwnProperty.call(patch, 'mouseFollow')) companion.setMouseFollow(next.mouseFollow);
   if (process.platform === 'win32' && Object.prototype.hasOwnProperty.call(patch, 'startWithWindows')) {
-    app.setLoginItemSettings({ openAtLogin: next.startWithWindows });
+    if (isDevelopment) {
+      const startupScript = join(app.getAppPath(), 'scripts', 'start-dev.vbs');
+      const windowsDirectory = process.env.WINDIR || 'C:\\Windows';
+      app.setLoginItemSettings({
+        openAtLogin: next.startWithWindows,
+        path: join(windowsDirectory, 'System32', 'wscript.exe'),
+        args: ['//B', startupScript],
+      });
+    } else app.setLoginItemSettings({ openAtLogin: next.startWithWindows });
   }
   if (Object.prototype.hasOwnProperty.call(patch, 'pushToTalkShortcut')) registerPushToTalkShortcut();
   rebuildTrayMenu();

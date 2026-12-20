@@ -615,7 +615,17 @@ function updateSettings(patch) {
     if (Object.prototype.hasOwnProperty.call(patch, 'mouseFollow'))
         companion.setMouseFollow(next.mouseFollow);
     if (process.platform === 'win32' && Object.prototype.hasOwnProperty.call(patch, 'startWithWindows')) {
-        electron_1.app.setLoginItemSettings({ openAtLogin: next.startWithWindows });
+        if (isDevelopment) {
+            const startupScript = (0, node_path_1.join)(electron_1.app.getAppPath(), 'scripts', 'start-dev.vbs');
+            const windowsDirectory = process.env.WINDIR || 'C:\\Windows';
+            electron_1.app.setLoginItemSettings({
+                openAtLogin: next.startWithWindows,
+                path: (0, node_path_1.join)(windowsDirectory, 'System32', 'wscript.exe'),
+                args: ['//B', startupScript],
+            });
+        }
+        else
+            electron_1.app.setLoginItemSettings({ openAtLogin: next.startWithWindows });
     }
     if (Object.prototype.hasOwnProperty.call(patch, 'pushToTalkShortcut'))
         registerPushToTalkShortcut();
