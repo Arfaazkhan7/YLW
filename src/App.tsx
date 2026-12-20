@@ -644,6 +644,7 @@ export default function App() {
           <label><input type="checkbox" checked={settings.mouseFollow} onChange={(event) => updateSettings({ mouseFollow: event.target.checked })} /> Follow mouse cursor</label>
           <label className="follow-range">Walk speed <input type="range" min="45" max="180" step="5" value={settings.mouseFollowSpeed} onChange={(event) => updateSettings({ mouseFollowSpeed: Number(event.target.value) })} /><span>{settings.mouseFollowSpeed}</span></label>
           <label className="follow-range">Follow distance <input type="range" min="90" max="260" step="5" value={settings.mouseFollowDistance} onChange={(event) => updateSettings({ mouseFollowDistance: Number(event.target.value) })} /><span>{settings.mouseFollowDistance}</span></label>
+          <label className="follow-range">Avatar size <input type="range" min="0.7" max="1.35" step="0.05" value={settings.avatarScale} onChange={(event) => updateSettings({ avatarScale: Number(event.target.value) })} /><span>{Math.round(settings.avatarScale * 100)}%</span></label>
           <label><input type="checkbox" checked={settings.startWithWindows} onChange={(event) => updateSettings({ startWithWindows: event.target.checked })} /> Start with Windows</label>
           <div className="settings-row">
             <button onClick={() => { setSettingsOpen(false); setAnimationPanelOpen(true); }}>Animations</button>
