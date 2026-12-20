@@ -63,6 +63,16 @@ const pendingTaskConfirmations = new Set<string>();
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
 
+// The packaged companion can stay open while its development build runs.
+// Electron uses the userData path for both the app lock and Chromium caches,
+// so sharing the packaged directory would make the dev process quit at the
+// single-instance check (and can produce misleading cache permission errors).
+if (isDevelopment) {
+  const developmentDataPath = join(app.getPath('appData'), 'YLW-Development');
+  mkdirSync(developmentDataPath, { recursive: true });
+  app.setPath('userData', developmentDataPath);
+}
+
 // Three.js loads the VRM with fetch/XHR, so this scheme must be declared before
 // Electron's ready event. Registering only the handler later leaves the scheme
 // unsupported in packaged renderers and results in a transparent canvas.
