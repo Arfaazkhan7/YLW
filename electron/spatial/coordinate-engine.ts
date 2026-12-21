@@ -24,10 +24,17 @@ export class SpatialCoordinateEngine {
     const targetBounds = this.toDipBounds(target.bounds, target.source);
     const display = this.displayFor(targetBounds) ?? screen.getPrimaryDisplay();
     const center = { x: targetBounds.x + targetBounds.width / 2, y: targetBounds.y + targetBounds.height / 2 };
+    const reservedAreaTarget = !inside(display.workArea, targetBounds);
+    const approachSpacing = reservedAreaTarget ? 0 : spacing;
     const dx = center.x - observer.x; const dy = center.y - observer.y; const length = Math.max(1, Math.hypot(dx, dy));
-    const desired = { x: center.x - dx / length * spacing, y: center.y - dy / length * spacing };
-    const destination = clampToWorkArea(desired, display.workArea, 32);
-    return { displayId: display.id, target: { ...target, bounds: targetBounds }, destination, facingAngle: Math.atan2(dx, dy), distance: Math.hypot(destination.x - observer.x, destination.y - observer.y), reachable: inside(display.workArea, targetBounds) };
+    const desired = { x: center.x - dx / length * approachSpacing, y: center.y - dy / length * approachSpacing };
+    const destination = reservedAreaTarget
+      ? clampToWorkArea(desired, display.bounds, 26)
+      : clampToWorkArea(desired, display.workArea, 32);
+    // Taskbar, dock, and edge-mounted system controls lie outside workArea but
+    // remain valid targets on the display. Keep the Observer inside workArea;
+    // only reject a target when it falls beyond the physical display bounds.
+    return { displayId: display.id, target: { ...target, bounds: targetBounds }, destination, facingAngle: Math.atan2(dx, dy), distance: Math.hypot(destination.x - observer.x, destination.y - observer.y), reachable: inside(display.bounds, targetBounds) };
   }
   toDipBounds(bounds: Rectangle, source: SpatialTarget['source']): Rectangle {
     if (source !== 'uia') return { ...bounds };

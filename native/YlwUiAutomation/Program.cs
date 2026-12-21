@@ -19,6 +19,7 @@ record Response(bool Ok, string Message, object? Data = null);
 
 static class Native {
   internal delegate bool EnumWindowsCallback(IntPtr handle, IntPtr parameter);
+  [DllImport("user32.dll")] internal static extern bool SetProcessDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll")] internal static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetWindowText(IntPtr handle, StringBuilder text, int maximum);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetWindowTextLength(IntPtr handle);
@@ -63,6 +64,9 @@ private static readonly Dictionary<string, ControlType> ControlTypes = new(Strin
   [STAThread]
 public static void Main() {
 try {
+  // UIA bounds and SetCursorPos must share physical desktop coordinates on
+  // high-DPI displays; otherwise the approved click lands at a scaled offset.
+  _ = Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
   var request = JsonSerializer.Deserialize<Request>(Console.In.ReadToEnd(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
       if (request is null) { Write(new Response(false, "Invalid native automation request.")); return; }
       if (!ValidRequest(request, out var reason)) { Write(new Response(false, reason ?? "Invalid native automation request.")); return; }
@@ -397,13 +401,13 @@ static Response Activate(IntPtr handle, AutomationElement root, AutomationElemen
   if (!CanAct(target, out var reason)) return new Response(false, reason ?? "The requested control is not interactive.");
   var windowClass = WindowClass(handle);
   var taskbar = windowClass is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
-  if (!taskbar && (!Native.SetForegroundWindow(handle) || Native.GetForegroundWindow() != handle)) return new Response(false, "The target window could not be focused before activation.");
   if (target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern) && pattern is InvokePattern invoke) {
     invoke.Invoke();
     return verification is not null
       ? Verify(root, verification, "InvokePattern and requested postcondition verified.")
       : new Response(true, "The control was activated through InvokePattern.", new { target = Describe(target), method = "invoke-pattern" });
   }
+  if (!taskbar && (!Native.SetForegroundWindow(handle) || Native.GetForegroundWindow() != handle)) return new Response(false, "The target window could not be focused before physical activation.");
   var type = target.Current.ControlType;
   if (type != ControlType.Button && type != ControlType.MenuItem && type != ControlType.ListItem && type != ControlType.Hyperlink && type != ControlType.TabItem)
     return new Response(false, "Physical activation is restricted to a freshly resolved button, menu item, list item, hyperlink, or tab.");

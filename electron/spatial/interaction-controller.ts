@@ -27,12 +27,13 @@ export class LocalInteractionController {
     this.align(); this.look(); this.gesture();
     return this.state;
   }
-  async approachStableTarget(taskId: string, getObserver: () => { x: number; y: number }, initialTarget: SpatialTarget, signal: AbortSignal, waitForGesture: () => Promise<boolean>, refreshTarget: () => Promise<SpatialTarget | undefined>, maximumReplans = 1, spacing = 36): Promise<StableApproachResult> {
+  async approachStableTarget(taskId: string, getObserver: () => { x: number; y: number }, initialTarget: SpatialTarget, signal: AbortSignal, waitForGesture: () => Promise<boolean>, refreshTarget: () => Promise<SpatialTarget | undefined>, maximumReplans = 1, spacing = 36, allowUnreachableEdgeGesture = false): Promise<StableApproachResult> {
     let target = initialTarget;
     for (let replans = 0; replans <= maximumReplans; replans += 1) {
       const state = await this.approach(taskId, getObserver(), target, signal, spacing);
       if (signal.aborted || state.phase !== 'REACH_OR_GESTURE') return { ok: false, state: this.cancel(signal.aborted ? 'Interaction cancelled by the user.' : state.message), replans };
-      if (!await waitForGesture() || signal.aborted) return { ok: false, state: this.cancel(signal.aborted ? 'Interaction cancelled by the user.' : 'Observer could not confirm projected hand contact with the target.'), replans };
+      const contactVerified = await waitForGesture();
+      if ((!contactVerified && !allowUnreachableEdgeGesture) || signal.aborted) return { ok: false, state: this.cancel(signal.aborted ? 'Interaction cancelled by the user.' : 'Observer could not confirm projected hand contact with the target.'), replans };
       const refreshed = await refreshTarget();
       if (signal.aborted) return { ok: false, state: this.cancel('Interaction cancelled during target revalidation.'), replans };
       if (!refreshed || refreshed.id !== target.id) return { ok: false, state: this.cancel('The target disappeared or changed identity during approach.'), replans };

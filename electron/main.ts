@@ -38,7 +38,7 @@ import { approachSpacingForAvatarScale, SpatialCoordinateEngine, type SpatialTar
 import { LocalInteractionController } from './spatial/interaction-controller';
 import { EmbodiedApplicationLauncher } from './spatial/application-launcher';
 import { selectVideoTarget } from './spatial/video-target';
-import { watchPointerInterference, watchUserInputInterference } from './spatial/user-interference';
+import { watchUserInputInterference } from './spatial/user-interference';
 import { LocalRecognizer } from './voice/local-recognizer';
 import { UiAutomationService } from './native/uia-service';
 import { MediaSessionService } from './media/media-session';
@@ -492,21 +492,14 @@ function registerIpc(): void {
         if (isAccessibleControlAction(step.toolId) || step.toolId === 'application.open' || step.toolId === 'browser.navigate' || step.toolId === 'browser.youtube-play-first' || step.toolId === 'browser.youtube-play-video') {
           const controller = new AbortController();
           let disposeGestureWait: (() => void) | undefined;
-          let stopPointerWatch: (() => void) | undefined;
           let stopUserInputWatch: (() => void) | undefined;
           const cancelForUserInput = (message: string) => {
             if (controller.signal.aborted) return;
+            console.info(`[YLW] Stopping task ${id} for user input: ${message}`);
             interactionController.cancel(message);
             controller.abort();
             if (!workflowEngine.cancel(id)) workflowEngine.cancelPending(id);
           };
-          const startPointerWatch = () => watchPointerInterference(
-            () => screen.getCursorScreenPoint(),
-            (movement) => {
-              cancelForUserInput('The pointer moved during an approved interaction; YLW stopped so the user can take control.');
-              console.info(`[YLW] Cancelled approved desktop interaction after ${movement.toFixed(1)} DIP of user pointer movement.`);
-            },
-          );
           const startUserInputWatch = async () => watchUserInputInterference(
             async () => {
               const observed = await uiAutomation.request({ id: `spatial-${Date.now()}-${++spatialRequestSequence}`, operation: 'user-context' });
@@ -521,18 +514,20 @@ function registerIpc(): void {
           );
           activeSpatialWalks.set(id, controller);
           try {
-            stopPointerWatch = startPointerWatch();
+            // Let Windows finish dispatching the user's approval click before
+            // taking the input-monitor baseline. Otherwise that same click can
+            // arrive one polling turn late and cancel the task immediately.
+            await new Promise<void>((resolve) => setTimeout(resolve, 350));
             stopUserInputWatch = await startUserInputWatch();
             if (step.toolId === 'application.open') {
               const application = typeof step.input.application === 'string' ? step.input.application : '';
               const launcher = new EmbodiedApplicationLauncher(
                 uiAutomation,
                 async (interactionId, input, action, signal, mayMovePointer) => executeEmbodiedTargetAction(interactionId, input, signal, async () => {
-                  if (mayMovePointer) { stopPointerWatch?.(); stopPointerWatch = undefined; stopUserInputWatch?.(); stopUserInputWatch = undefined; }
+                  if (mayMovePointer) { stopUserInputWatch?.(); stopUserInputWatch = undefined; }
                   try { return await action(); }
                   finally {
                     if (mayMovePointer && !signal.aborted) {
-                      stopPointerWatch = startPointerWatch();
                       stopUserInputWatch = await startUserInputWatch();
                     }
                   }
@@ -540,9 +535,22 @@ function registerIpc(): void {
               );
               const opened = await launcher.launch(application, `${id}:${step.id}`, controller.signal);
               if (!opened.ok) {
-                interactionController.cancel(opened.message);
-                workflowEngine.cancelPending(id);
-                return workflowEngine.get(id) ?? result;
+                console.warn(`[YLW] Application launch stopped: ${opened.message}`);
+                // Windows can expose its taskbar Search button through UIA
+                // while refusing the synthetic activation (for example when
+                // the shell owns the click region). The task already received
+                // local user approval, so use the existing verified local
+                // application launcher as a recovery path instead of leaving
+                // ordinary app-open chat requests cancelled.
+                result = await workflowEngine.execute(id, step.id);
+                const fallbackVerified = result.steps.find((candidate) => candidate.id === step.id)?.status === 'completed';
+                if (!fallbackVerified) {
+                  interactionController.cancel(`Windows Search did not open and the local application launch could not be verified: ${opened.message}`);
+                  workflowEngine.cancelPending(id);
+                  return workflowEngine.get(id) ?? result;
+                }
+                interactionController.complete('The application opened and was verified through the local Windows launcher after taskbar Search did not respond.');
+                continue;
               }
               result = await workflowEngine.execute(id, step.id);
               const verified = result.steps.find((candidate) => candidate.id === step.id)?.status === 'completed';
@@ -725,6 +733,7 @@ function registerIpc(): void {
               () => resolveSpatialControlTarget(step.input),
               1,
               approachSpacingForAvatarScale(settings.get().avatarScale),
+              isReservedDisplayAreaTarget(target),
             );
             if (!stableApproach.ok || !stableApproach.target) {
               interactionController.cancel(stableApproach.state.message);
@@ -732,15 +741,6 @@ function registerIpc(): void {
               return workflowEngine.get(id) ?? result;
             }
             interactionController.actionRequested();
-            // Native mouse clicks and drag/drop deliberately move the cursor
-            // themselves. Stop sampling immediately before those operations
-            // so YLW does not mistake its own SendInput/SetCursorPos for user
-            // takeover. Pointer movement remains guarded through approach and
-            // fingertip contact, where no YLW-generated cursor motion occurs.
-            if (step.toolId === 'automation.invoke' || step.toolId === 'automation.click' || step.toolId === 'automation.drag-drop' || step.toolId === 'automation.move-pointer') {
-              stopPointerWatch?.();
-              stopPointerWatch = undefined;
-            }
             const suspendsInputWatch = step.toolId === 'automation.invoke' || step.toolId === 'automation.click' || step.toolId === 'automation.drag-drop' || step.toolId === 'automation.key-chord' || step.toolId === 'automation.move-pointer';
             if (suspendsInputWatch) { stopUserInputWatch?.(); stopUserInputWatch = undefined; }
             result = await workflowEngine.execute(id, step.id);
@@ -754,7 +754,6 @@ function registerIpc(): void {
             return workflowEngine.get(id) ?? result;
           } finally {
             disposeGestureWait?.();
-            stopPointerWatch?.();
             stopUserInputWatch?.();
             if (activeSpatialWalks.get(id) === controller) activeSpatialWalks.delete(id);
           }
@@ -1045,6 +1044,15 @@ async function resolveSpatialControlTarget(input: Record<string, unknown>): Prom
   };
 }
 
+function isReservedDisplayAreaTarget(target: SpatialTarget): boolean {
+  const bounds = spatial.toDipBounds(target.bounds, target.source);
+  const display = screen.getDisplayNearestPoint({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
+  const inside = (area: Electron.Rectangle) => bounds.x >= area.x && bounds.y >= area.y
+    && bounds.x + bounds.width <= area.x + area.width
+    && bounds.y + bounds.height <= area.y + area.height;
+  return inside(display.bounds) && !inside(display.workArea);
+}
+
 async function executeEmbodiedTargetAction(
   actionId: string,
   input: Record<string, unknown>,
@@ -1053,6 +1061,7 @@ async function executeEmbodiedTargetAction(
 ): Promise<boolean> {
   const target = await resolveSpatialControlTarget(input);
   if (!target || signal.aborted) return false;
+  const edgeContactUnavailable = isReservedDisplayAreaTarget(target);
   const gestureWait = registerSpatialGestureWait(actionId, signal);
   try {
     const approached = await interactionController.approachStableTarget(
@@ -1064,8 +1073,10 @@ async function executeEmbodiedTargetAction(
       () => resolveSpatialControlTarget(input),
       1,
       approachSpacingForAvatarScale(settings.get().avatarScale),
+      edgeContactUnavailable,
     );
     if (!approached.ok || !approached.target || signal.aborted) {
+      console.warn(`[YLW] Embodied action ${actionId} did not reach/contact target: ${approached.state.message}`);
       interactionController.cancel(approached.state.message);
       return false;
     }
@@ -1073,9 +1084,12 @@ async function executeEmbodiedTargetAction(
     const executed = await action();
     if (executed && !signal.aborted) {
       interactionController.verify();
-      interactionController.complete('The synchronized accessible-control interaction was locally verified.');
+      interactionController.complete(edgeContactUnavailable
+        ? 'The approved display-edge control was activated and locally verified; exact hand contact was unavailable because Windows keeps this control above the overlay.'
+        : 'The synchronized accessible-control interaction was locally verified.');
       return true;
     }
+    console.warn(`[YLW] Embodied action ${actionId} was not verified after contact (executed=${executed}, aborted=${signal.aborted}).`);
     interactionController.cancel(signal.aborted ? 'Interaction cancelled by the user.' : 'The synchronized accessible-control interaction could not be verified.');
     return false;
   } finally {

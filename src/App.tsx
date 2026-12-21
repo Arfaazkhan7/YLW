@@ -288,7 +288,9 @@ export default function App() {
 
   useEffect(() => {
     const dismissTransientUi = () => {
-      setChatOpen(false);
+      // Native permission dialogs blur the overlay while a chat task is still
+      // running. Keep its composer and result visible until that request ends.
+      if (!activeChatRequest.current) setChatOpen(false);
       setIsTyping(false);
       setPalmMenuOpen(false);
       setSettingsOpen(false);

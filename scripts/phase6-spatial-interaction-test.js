@@ -114,6 +114,20 @@ async function run() {
   assert.equal(walkCount, 2, 'A shifted target must be approached again before continuing.');
   assert.equal(refreshCount, 2, 'The re-approach must be followed by a second fresh UIA read.');
 
+  const edge = new LocalInteractionController(spatial, () => {}, async () => true);
+  const edgeFallback = await edge.approachStableTarget(
+    'task-edge:launcher',
+    () => ({ x: 220, y: 240 }),
+    target,
+    new AbortController().signal,
+    async () => false,
+    async () => target,
+    1,
+    36,
+    true,
+  );
+  assert.equal(edgeFallback.ok, true, 'A revalidated display-edge target may execute after the visible reach attempt when Windows occludes exact hand contact.');
+
   let repeatedMove = 0;
   const movingAgain = new LocalInteractionController(spatial, () => {}, async () => true);
   const unstable = await movingAgain.approachStableTarget(
@@ -126,7 +140,7 @@ async function run() {
   );
   assert.equal(unstable.ok, false);
   assert.equal(unstable.state.phase, 'CANCELLED', 'Repeated target movement must stop before the action handler.');
-  console.log(JSON.stringify({ result: 'passed', choreography: states.map((state) => state.phase), proceduralArmReachedProjectedPoint: true, outOfRangeArmCancels: true, unreachableTargetCancelsBeforeAction: blockedResult.phase === 'CANCELLED', shiftedTargetReapproached: stable.replans === 1 && walkCount === 2, repeatedTargetMovementCancels: unstable.state.phase === 'CANCELLED', userPointerInterferenceCancels: interferenceCount === 1, stationaryMouseOrKeyboardInterferenceCancels: userInputCancels === 1, actionExecuted: false }));
+  console.log(JSON.stringify({ result: 'passed', choreography: states.map((state) => state.phase), proceduralArmReachedProjectedPoint: true, outOfRangeArmCancels: true, unreachableTargetCancelsBeforeAction: blockedResult.phase === 'CANCELLED', shiftedTargetReapproached: stable.replans === 1 && walkCount === 2, repeatedTargetMovementCancels: unstable.state.phase === 'CANCELLED', displayEdgeFallbackRevalidatesBeforeAction: edgeFallback.ok, userPointerInterferenceCancels: interferenceCount === 1, stationaryMouseOrKeyboardInterferenceCancels: userInputCancels === 1, actionExecuted: false }));
 }
 
 run().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -189,7 +189,9 @@ button { font: inherit; }
 .chat-composer {
   position: absolute;
   z-index: 5;
-  top: clamp(8px, calc(var(--avatar-y) + 88px), calc(100% - 50px));
+  /* Keep the composer above the bottom taskbar so taskbar actions remain
+     reachable while chat stays open during an embodied task. */
+  top: clamp(8px, calc(var(--avatar-y) + 88px), calc(100% - 488px));
   left: clamp(122px, var(--avatar-x), calc(100% - 122px));
   width: 244px;
   max-height: min(440px, calc(100% - 16px));

@@ -57,6 +57,7 @@ export class CompanionWindow {
   private mouseFollowing = false;
   private previousMouseFollowStep = 0;
   private targetWalkDestination: { x: number; y: number } | undefined;
+  private targetWalkAllowBottomEdge = false;
   private targetWalkDirection: WalkDirection | null = null;
   private targetWalkTimer: NodeJS.Timeout | undefined;
   private targetWalkStopTimer: NodeJS.Timeout | undefined;
@@ -80,7 +81,9 @@ export class CompanionWindow {
 
   create(url: string): BrowserWindow {
     const initialDisplay = this.initialDisplay(this.settings.get());
-    this.overlayBounds = { ...initialDisplay.workArea };
+    // Cover the full monitor so the avatar's projected hand can reach controls
+    // on the taskbar or a dock outside the application work area.
+    this.overlayBounds = { ...initialDisplay.bounds };
     this.avatarPosition = this.initialAvatarPosition(this.settings.get(), this.overlayBounds);
     this.clickThrough = this.settings.get().clickThrough;
     this.window = new BrowserWindow({
@@ -103,7 +106,6 @@ export class CompanionWindow {
         backgroundThrottling: false,
       },
     });
-
     this.window.setAlwaysOnTop(true, 'screen-saver');
     this.window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     this.window.setIgnoreMouseEvents(true, { forward: true });
@@ -117,6 +119,9 @@ export class CompanionWindow {
     });
     this.window.webContents.on('will-attach-webview', (event) => event.preventDefault());
     this.window.loadURL(url);
+    this.window.once('ready-to-show', () => {
+      if (this.window && !this.window.isDestroyed()) this.window.setBounds(this.overlayBounds);
+    });
 
     this.window.on('closed', () => {
       this.cancelTargetWalk();
@@ -160,14 +165,19 @@ export class CompanionWindow {
 
   /** Walks to a same-display target in DIPs after the renderer has turned the body. */
   walkToTarget(destination: { x: number; y: number }, facingAngle: number, signal?: AbortSignal): Promise<boolean> {
-    if (!this.window || !this.window.isVisible() || this.autoPaused || this.dragging || signal?.aborted || this.targetWalkActive) return Promise.resolve(false);
+    // Chat and settings pause autonomous routines, but an approved task must
+    // still be able to walk while its chat panel is open.
+    if (!this.window || !this.window.isVisible() || this.dragging || signal?.aborted || this.targetWalkActive) return Promise.resolve(false);
     const targetDisplay = screen.getDisplayNearestPoint(destination);
     const currentDisplay = screen.getDisplayMatching(this.overlayBounds);
     if (targetDisplay.id !== currentDisplay.id) return Promise.resolve(false);
-    const target = this.clampAvatarPositionContinuous(destination.x, destination.y, this.overlayBounds);
+    const workAreaBottom = targetDisplay.workArea.y + targetDisplay.workArea.height;
+    this.targetWalkAllowBottomEdge = workAreaBottom < targetDisplay.bounds.y + targetDisplay.bounds.height
+      && destination.y >= workAreaBottom - 48;
+    const target = this.clampTargetWalkPosition(destination.x, destination.y, this.overlayBounds);
     const dx = target.x - this.avatarPosition.x;
     const dy = target.y - this.avatarPosition.y;
-    if (Math.hypot(dx, dy) < 1) return Promise.resolve(true);
+    if (Math.hypot(dx, dy) < 1) { this.targetWalkAllowBottomEdge = false; return Promise.resolve(true); }
     this.stopAutonomousWalking();
     this.stopMouseFollow(true);
     this.targetWalkDestination = target;
@@ -189,7 +199,6 @@ export class CompanionWindow {
     if (
       this.walkState.phase !== 'TURNING'
       || this.walkState.sequence !== sequence
-      || this.autoPaused
       || !this.window?.isVisible()
     ) return;
     if (this.targetWalkDestination && this.targetWalkDirection) {
@@ -198,6 +207,7 @@ export class CompanionWindow {
       this.targetWalkTimer = setInterval(() => this.advanceTargetWalk(), 16);
       return;
     }
+    if (this.autoPaused) return;
     if (this.mouseFollowing) {
       this.emitWalkState('WALKING', null, true, this.walkState.facingAngle);
       this.previousMouseFollowStep = Date.now();
@@ -256,7 +266,6 @@ export class CompanionWindow {
 
   setAutonomousPaused(paused: boolean): void {
     if (this.autoPaused === paused) return;
-    if (paused) this.cancelTargetWalk();
     this.autoPaused = paused;
     this.stopAutonomousWalking();
     if (paused) this.stopMouseFollow();
@@ -374,7 +383,7 @@ export class CompanionWindow {
   }
 
   private setAvatarPosition(x: number, y: number, persist: boolean): void {
-    const next = this.clampAvatarPosition(x, y, this.overlayBounds);
+    const next = this.clampTargetWalkPosition(x, y, this.overlayBounds);
     if (next.x === this.avatarPosition.x && next.y === this.avatarPosition.y) return;
     this.avatarPosition = next;
     this.emitAvatarPosition();
@@ -385,6 +394,14 @@ export class CompanionWindow {
     return {
       x: Math.max(bounds.x + AVATAR_HITBOX.left + AVATAR_EDGE_MARGIN, Math.min(x, bounds.x + bounds.width - AVATAR_HITBOX.right - AVATAR_EDGE_MARGIN)),
       y: Math.max(bounds.y + AVATAR_HITBOX.top + AVATAR_EDGE_MARGIN, Math.min(y, bounds.y + bounds.height - AVATAR_HITBOX.bottom - AVATAR_EDGE_MARGIN)),
+    };
+  }
+
+  private clampTargetWalkPosition(x: number, y: number, bounds: Rectangle): { x: number; y: number } {
+    if (!this.targetWalkAllowBottomEdge) return this.clampAvatarPosition(x, y, bounds);
+    return {
+      x: Math.max(bounds.x + AVATAR_HITBOX.left + AVATAR_EDGE_MARGIN, Math.min(x, bounds.x + bounds.width - AVATAR_HITBOX.right - AVATAR_EDGE_MARGIN)),
+      y: Math.max(bounds.y + AVATAR_HITBOX.top + AVATAR_EDGE_MARGIN, Math.min(y, bounds.y + bounds.height - AVATAR_EDGE_MARGIN)),
     };
   }
 
@@ -403,7 +420,7 @@ export class CompanionWindow {
   }
 
   private useDisplay(display: Electron.Display): void {
-    const nextBounds = display.workArea;
+    const nextBounds = display.bounds;
     const changed = nextBounds.x !== this.overlayBounds.x || nextBounds.y !== this.overlayBounds.y
       || nextBounds.width !== this.overlayBounds.width || nextBounds.height !== this.overlayBounds.height;
     this.overlayBounds = { ...nextBounds };
@@ -544,7 +561,7 @@ export class CompanionWindow {
 
   private advanceTargetWalk(): void {
     const target = this.targetWalkDestination;
-    if (!target || this.autoPaused || this.dragging || !this.window?.isVisible()) { this.finishTargetWalk(false, true); return; }
+    if (!target || this.dragging || !this.window?.isVisible()) { this.finishTargetWalk(false, true); return; }
     const now = Date.now();
     const elapsed = Math.min(0.08, Math.max(0.001, (now - this.previousTargetWalkStep) / 1000));
     this.previousTargetWalkStep = now;
@@ -568,6 +585,7 @@ export class CompanionWindow {
     this.targetWalkSignal = undefined;
     this.targetWalkAbort = undefined;
     this.targetWalkDestination = undefined;
+    this.targetWalkAllowBottomEdge = false;
     const direction = this.targetWalkDirection;
     this.targetWalkDirection = null;
     const resolve = this.resolveTargetWalk;
