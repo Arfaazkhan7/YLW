@@ -37,6 +37,7 @@ function permissionEnabled(tool: LocalToolDefinition, settings: AppSettings): bo
   if (tool.permission === 'browser-automation') return settings.browserAutomationEnabled;
   if (tool.permission === 'media-awareness') return settings.mediaAwarenessEnabled;
   if (tool.permission === 'application-control') return settings.applicationControlEnabled;
+  if (tool.permission === 'screen-capture') return settings.screenCaptureEnabled;
   if (tool.permission === 'system-control') return settings.applicationControlEnabled;
   return false;
 }

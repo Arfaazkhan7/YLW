@@ -20,6 +20,7 @@
     "test:phase2-security": "npm run build:main && node scripts/phase2-security-test.js",
     "test:phase3-tasks": "npm run build:main && node scripts/phase3-task-test.js",
     "test:phase5b-voice": "npm run build:main && node scripts/phase5b-voice-test.js",
+    "test:phase6-voice-setup-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-voice-setup-smoke.cjs",
     "test:phase6-reminders": "npm run build:main && node scripts/phase6-reminder-test.js",
     "test:phase6-memory": "npm run build:main && node scripts/phase6-memory-test.js",
     "test:phase6-memory-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-memory-smoke.cjs",
@@ -28,8 +29,36 @@
     "test:phase6-media-active": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-media-active-smoke.cjs",
     "test:phase6-media-monitor": "npm run build:main && node scripts/phase6-media-monitor-test.js",
     "test:phase6-files-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-files-smoke.cjs",
+    "test:phase6-download": "npm run build:main && node scripts/phase6-download-smoke.js",
+    "test:phase6-vlc-download": "npm run build:main && node scripts/phase6-vlc-download-smoke.js",
+    "test:phase6-semantic-live": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-semantic-live.cjs",
+    "test:phase6-semantic-novel-live": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-semantic-novel-live.cjs",
+    "test:phase6-proposal-normalization": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-proposal-normalization-test.cjs",
+    "test:phase6-local-semantic-live": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-local-semantic-live.cjs",
+    "test:phase6-local-composition": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-local-composition-smoke.cjs",
+    "test:phase6-recovery-live": "npm run build:main && node scripts/run-disposable-electron-smoke.cjs scripts/phase6-recovery-live-smoke.cjs",
+    "test:phase6-local-recovery": "npm run build:main && node scripts/phase6-local-recovery-test.js",
+    "test:phase6-vireonix-recovery": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-vireonix-recovery-smoke.cjs",
+    "test:phase6-task-planning-live": "npm run build:main && node scripts/run-disposable-electron-smoke.cjs scripts/phase6-task-planning-live-smoke.cjs",
+    "test:phase6-archives": "npm run build:main && node scripts/phase6-archive-test.js",
+    "test:phase6-dev-window": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-dev-window-smoke.cjs",
+    "test:phase6-screen-perception": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-screen-perception-smoke.cjs",
+    "test:phase6-pointer": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-pointer-smoke.cjs",
+    "test:phase6-spatial-coordinates": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-spatial-coordinates-smoke.cjs",
+    "test:phase6-spatial-interaction": "npm run build:main && node scripts/phase6-spatial-interaction-test.js",
+    "test:phase6-taskbar-discovery": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-taskbar-discovery-smoke.cjs",
+    "test:phase6-live-task-surface": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-live-task-surface-smoke.cjs",
+    "test:phase6-application-launcher": "npm run build:main && node scripts/phase6-application-launcher-test.js",
+    "test:phase6-vrm-reach": "npm run build:main && node scripts/run-disposable-electron-smoke.cjs scripts/phase6-vrm-reach-smoke.cjs ylw-reach-",
+    "test:phase6-embodied-video-targets": "npm run build:main && node scripts/phase6-embodied-video-targets-test.js",
+    "test:phase6-embodied-youtube-skill": "npm run build:main && node scripts/phase6-embodied-youtube-skill-test.js",
+    "test:phase6-settings-page": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-settings-page-smoke.cjs",
+    "test:phase6-pc-manager-inspection": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-pc-manager-inspection-smoke.cjs",
+    "test:phase6-multi-app-file": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-multi-app-file-smoke.cjs",
     "test:phase6-windows-electron": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-electron-windows-smoke.cjs",
     "test:phase6-browser-tabs": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-browser-tabs-smoke.cjs",
+    "test:phase6-browser-guest": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-browser-guest-smoke.cjs",
+    "test:phase6-browser-guest-edge": "set \"YLW_BROWSER_SMOKE=edge\" && npm run test:phase6-browser-guest",
     "test:phase6-browser-tabs-edge": "set \"YLW_BROWSER_SMOKE=edge\" && npm run test:phase6-browser-tabs",
     "test:phase6-youtube-latest": "npm run build:main && set \"ELECTRON_RUN_AS_NODE=\" && electron scripts/phase6-youtube-latest-smoke.cjs",
     "test:phase6-context-monitor": "npm run build:main && node scripts/phase6-context-monitor-test.js"
@@ -37,13 +66,19 @@
   "dependencies": {
     "@pixiv/three-vrm": "^3.4.2",
     "@pixiv/three-vrm-animation": "^3.4.2",
+    "docx": "^9.18.0",
+    "fflate": "^0.8.4",
+    "pdfkit": "^0.17.2",
+    "pptxgenjs": "^4.0.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "tesseract.js": "^6.0.1",
     "three": "^0.169.0"
   },
   "devDependencies": {
     "@electron/rebuild": "^3.7.1",
     "@types/node": "^22.7.4",
+    "@types/pdfkit": "^0.17.7",
     "@types/react": "^18.3.11",
     "@types/react-dom": "^18.3.1",
     "@types/three": "^0.169.0",
@@ -84,7 +119,9 @@
       }
     ],
     "win": {
-      "target": ["nsis"],
+      "target": [
+        "nsis"
+      ],
       "artifactName": "YLW-Setup-${version}.${ext}",
       "signAndEditExecutable": false
     },
@@ -92,5 +129,8 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
     }
+  },
+  "overrides": {
+    "image-size": "2.4.0"
   }
 }

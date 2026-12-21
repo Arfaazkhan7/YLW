@@ -7,6 +7,7 @@ import {
   createVRMAnimationClip,
   type VRMAnimation,
 } from '@pixiv/three-vrm-animation';
+import { solveVrmArmReach } from '../../electron/spatial/vrm-reach';
 
 export interface PalmScreenPositions {
   left: { x: number; y: number };
@@ -23,6 +24,8 @@ interface AvatarStageProps {
   animationCommand: AvatarAnimationCommand | null;
   onAvatarError: (message: string) => void;
   onAnimationFinished: (id: string) => void;
+  interactionCue: { actionId: string; targetPoint: { x: number; y: number } } | null;
+  onInteractionComplete: (actionId: string, reached: boolean) => void;
   lookDown: boolean;
   showPalmControls: boolean;
   onPalmPositions: (positions: PalmScreenPositions) => void;
@@ -35,7 +38,8 @@ export type AvatarAnimationCommand =
 
 interface AnimatedAvatar {
   root: THREE.Object3D;
-  update: (elapsed: number, delta: number) => void;
+  update: (elapsed: number, delta: number) => 'reached' | 'unreachable' | 'pending' | undefined;
+  setReachTarget?: (target: THREE.Vector3 | null) => void;
   react?: () => void;
   play?: (id: string, loop: boolean) => Promise<void>;
   pause?: () => void;
@@ -46,7 +50,7 @@ interface AnimatedAvatar {
 
 const WORLD_UNITS_PER_PIXEL = 10.3 / 485;
 
-export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimationIds, animationIds, animationCommand, onAvatarError, onAnimationFinished, lookDown, showPalmControls, onPalmPositions }: AvatarStageProps) {
+export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimationIds, animationIds, animationCommand, onAvatarError, onAnimationFinished, interactionCue, onInteractionComplete, lookDown, showPalmControls, onPalmPositions }: AvatarStageProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const walkStateRef = useRef<WalkState>(walkState);
   const avatarPositionRef = useRef<AvatarOverlayPosition>({ x: 180, y: 262 });
@@ -54,6 +58,8 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
   const animationIdsRef = useRef<string[]>(animationIds);
   const animationCommandRef = useRef<AvatarAnimationCommand | null>(animationCommand);
   const onAnimationFinishedRef = useRef(onAnimationFinished);
+  const interactionCueRef = useRef(interactionCue);
+  const onInteractionCompleteRef = useRef(onInteractionComplete);
   const lookDownRef = useRef(lookDown);
   const showPalmControlsRef = useRef(showPalmControls);
   const onPalmPositionsRef = useRef(onPalmPositions);
@@ -64,6 +70,8 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
   animationIdsRef.current = animationIds;
   animationCommandRef.current = animationCommand;
   onAnimationFinishedRef.current = onAnimationFinished;
+  interactionCueRef.current = interactionCue;
+  onInteractionCompleteRef.current = onInteractionComplete;
   lookDownRef.current = lookDown;
   showPalmControlsRef.current = showPalmControls;
   onPalmPositionsRef.current = onPalmPositions;
@@ -74,6 +82,8 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
     targetAvatarPosition: THREE.Vector3;
     placeAvatar: (immediate?: boolean) => void;
   } | null>(null);
+  const completedInteractionId = useRef<string | null>(null);
+  const interactionStartedAt = useRef<{ actionId: string; timestamp: number } | null>(null);
 
   useEffect(() => {
     const element = hostRef.current;
@@ -172,9 +182,15 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
 
     let frame = 0;
     let previous = performance.now();
+    let lastRendered = previous;
     const draw = (now: number) => {
+      if (now - lastRendered < 1000 / 30) {
+        frame = requestAnimationFrame(draw);
+        return;
+      }
       const delta = Math.min((now - previous) / 1000, 0.08);
       previous = now;
+      lastRendered = now;
       const active = runtime.active;
       // A transparent Electron window can transiently report `hidden` while
       // its bounds are changing. Continue drawing so walking never produces
@@ -184,7 +200,28 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
         // Interpolate them only here, in the one persistent RAF render loop,
         // so screen movement remains smooth without moving BrowserWindow.
         active.root.position.lerp(runtime.targetAvatarPosition, 1 - Math.exp(-delta * 15));
-        active.update(now / 1000, delta);
+        const cue = interactionCueRef.current;
+        let reachResult: 'reached' | 'unreachable' | 'pending' | undefined;
+        if (cue) {
+          if (interactionStartedAt.current?.actionId !== cue.actionId) interactionStartedAt.current = { actionId: cue.actionId, timestamp: now };
+          const target = new THREE.Vector3(
+            (cue.targetPoint.x - renderedWidth / 2) * WORLD_UNITS_PER_PIXEL,
+            camera.position.y + (renderedHeight / 2 - cue.targetPoint.y) * WORLD_UNITS_PER_PIXEL,
+            0,
+          );
+          active.setReachTarget?.(target);
+          reachResult = active.update(now / 1000, delta);
+          const timedOut = now - interactionStartedAt.current.timestamp > 3_500;
+          if ((reachResult === 'reached' || reachResult === 'unreachable' || timedOut) && completedInteractionId.current !== cue.actionId) {
+            completedInteractionId.current = cue.actionId;
+            onInteractionCompleteRef.current(cue.actionId, reachResult === 'reached');
+          }
+        } else {
+          completedInteractionId.current = null;
+          interactionStartedAt.current = null;
+          active.setReachTarget?.(null);
+          active.update(now / 1000, delta);
+        }
         if (showPalmControlsRef.current) {
           const palms = active.getPalmNodes?.();
           if (palms) {
@@ -359,6 +396,22 @@ async function loadObserverVrm(
   const player = new VrmAnimationPlayer(vrm, idleAnimationIds, onAnimationFinished);
   const leftPalm = vrm.humanoid?.getRawBoneNode('leftHand');
   const rightPalm = vrm.humanoid?.getRawBoneNode('rightHand');
+  const rightContact = vrm.humanoid?.getRawBoneNode('rightIndexDistal') ?? rightPalm;
+  const leftContact = vrm.humanoid?.getRawBoneNode('leftIndexDistal') ?? leftPalm;
+  const rightArm = {
+    upper: vrm.humanoid?.getRawBoneNode('rightUpperArm'),
+    lower: vrm.humanoid?.getRawBoneNode('rightLowerArm'),
+    hand: rightContact,
+  };
+  const leftArm = {
+    upper: vrm.humanoid?.getRawBoneNode('leftUpperArm'),
+    lower: vrm.humanoid?.getRawBoneNode('leftLowerArm'),
+    hand: leftContact,
+  };
+  let reachTarget: THREE.Vector3 | null = null;
+  let activeArm = rightArm.upper && rightArm.lower && rightArm.hand ? rightArm : leftArm;
+  let armChosenForReach = false;
+  let reachPausedAnimation = false;
   const typingBones = [
     // Observer's positive X pitch exposes the back/top of the head. Negative
     // X keeps the face toward the viewer while glancing down; Y adds a small,
@@ -400,6 +453,31 @@ async function loadObserverVrm(
     play: (id, loop) => player.play(id, loop),
     pause: () => player.pause(),
     returnToIdle: () => player.returnToIdle(),
+    setReachTarget: (target) => {
+      reachTarget = target?.clone() ?? null;
+      if (!target) {
+        armChosenForReach = false;
+        if (reachPausedAnimation) { reachPausedAnimation = false; void player.returnToIdle(); }
+      }
+      else {
+        turnRoot.updateMatrixWorld(true);
+        if (!armChosenForReach) {
+          player.pause();
+          reachPausedAnimation = true;
+          armChosenForReach = true;
+          const targetSide = target.clone().applyMatrix4(turnRoot.matrixWorld.clone().invert()).x;
+          const candidate = targetSide < 0 ? leftArm : rightArm;
+          if (candidate.upper && candidate.lower && candidate.hand) activeArm = candidate;
+        }
+        if (activeArm.upper) {
+          activeArm.upper.updateWorldMatrix(true, true);
+          // The camera is orthographic: screen contact depends on x/y. Match
+          // target depth to the shoulder plane so desktop-facing yaw does not
+          // spend arm length on an invisible camera-axis offset.
+          if (reachTarget) reachTarget.z = activeArm.upper.getWorldPosition(new THREE.Vector3()).z;
+        }
+      }
+    },
     getPalmNodes: () => leftPalm && rightPalm ? { left: leftPalm, right: rightPalm } : null,
     react: () => { void player.play('reaction/clap.vrma', false); },
     update: (_elapsed, delta) => {
@@ -442,6 +520,12 @@ async function loadObserverVrm(
       vrm.scene.position.y += (baseY + hoverLift - vrm.scene.position.y) * Math.min(1, delta * 9);
       player.update(delta);
       vrm.update(delta);
+      if (reachTarget) {
+        const { upper, lower, hand } = activeArm;
+        if (!upper || !lower || !hand) return 'unreachable';
+        turnRoot.updateMatrixWorld(true);
+        return solveVrmArmReach(upper, lower, hand, reachTarget);
+      }
       // Observer renders from raw Mixamo bones. Apply the front-facing typing
       // glance after every VRM update so animations cannot cancel it.
       for (const entry of typingBones) {

@@ -5,13 +5,16 @@ const path = require('node:path');
 const { app } = require('electron');
 const { LocalSkills } = require('../dist-electron/tasks/local-skills.js');
 const { RestrictedFilesystemPolicy } = require('../dist-electron/local/filesystem-policy.js');
+const { UiAutomationService } = require('../dist-electron/native/uia-service.js');
 
 app.whenReady().then(async () => {
   const temporaryRoot = path.resolve(fs.mkdtempSync(path.join(os.tmpdir(), 'ylw-files-smoke-')));
   const allowedRoot = path.resolve(os.tmpdir()) + path.sep;
   if (!temporaryRoot.startsWith(allowedRoot)) throw new Error('Unsafe temporary test path.');
-  const skill = new LocalSkills(new RestrictedFilesystemPolicy());
-  const settings = { allowedDirectories: [temporaryRoot] };
+  const helper = path.resolve(__dirname, '..', 'native', 'YlwUiAutomation', 'publish', 'YlwUiAutomation.exe');
+  const automation = new UiAutomationService(helper);
+  const skill = new LocalSkills(new RestrictedFilesystemPolicy(), automation);
+  const settings = { allowedDirectories: [temporaryRoot], fileAccessEnabled: true };
   const signal = new AbortController().signal;
   const run = (id, input) => skill.execute(id, input, settings, signal);
   try {
@@ -20,9 +23,19 @@ app.whenReady().then(async () => {
     const copied = path.join(folder, 'copied.txt');
     const moved = path.join(folder, 'moved.txt');
     const renamed = path.join(folder, 'renamed.txt');
+    const openTarget = path.join(folder, `ylw-smoke-open-${process.pid}.txt`);
     assert.equal((await run('file.create-folder', { path: folder })).verified, true);
     assert.equal((await run('file.create-empty', { path: source })).verified, true);
+    fs.writeFileSync(source, 'Verified YLW transfer data.');
+    fs.writeFileSync(openTarget, 'Disposable YLW file-open acceptance fixture.');
+    const opened = await run('file.open', { path: openTarget });
+    assert.equal(opened.verified, true, opened.message);
+    assert.ok(opened.data?.target?.handle);
+    const closeOpened = await automation.request({ id: 'ylw-files-smoke-close', operation: 'close-window', handle: opened.data.target.handle });
+    assert.equal(closeOpened.Ok, true, closeOpened.Message);
+    fs.rmSync(openTarget, { force: true });
     assert.equal((await run('file.copy', { source, destination: copied })).verified, true);
+    assert.equal(fs.readFileSync(copied, 'utf8'), 'Verified YLW transfer data.');
     assert.equal((await run('file.move', { source: copied, destination: moved })).verified, true);
     assert.equal((await run('file.rename', { source: moved, destination: renamed })).verified, true);
     assert.equal(fs.existsSync(copied), false);
@@ -32,6 +45,6 @@ app.whenReady().then(async () => {
     assert.equal((await run('file.delete', { path: folder })).verified, true);
     assert.equal(fs.existsSync(folder), false);
     console.log('Phase 6 Electron temporary file and recycle-bin skills: passed');
-  } finally { fs.rmSync(temporaryRoot, { recursive: true, force: true }); }
+  } finally { automation.dispose(); fs.rmSync(temporaryRoot, { recursive: true, force: true }); }
   app.quit();
 }).catch((error) => { console.error(error); app.exit(1); });

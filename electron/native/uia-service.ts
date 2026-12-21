@@ -3,10 +3,10 @@ import { existsSync } from 'node:fs';
 import { execFile, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 
-export type UiAutomationOperation = 'user-context' | 'foreground' | 'windows' | 'controls' | 'focus' | 'close-window' | 'invoke' | 'set-value' | 'read-value' | 'press-enter' | 'scroll' | 'scroll-into-view' | 'select-tab' | 'close-tab' | 'window-state';
-export type UiAutomationTarget = { automationId?: string; name?: string; namePrefix?: string; controlType?: 'button' | 'checkbox' | 'edit' | 'hyperlink' | 'listitem' | 'menuitem' | 'tabitem' | 'window' };
+export type UiAutomationOperation = 'user-context' | 'foreground' | 'windows' | 'controls' | 'focus' | 'close-window' | 'invoke' | 'activate' | 'set-value' | 'read-value' | 'press-enter' | 'scroll' | 'scroll-into-view' | 'select-tab' | 'close-tab' | 'window-state' | 'move-pointer' | 'click' | 'drag-drop' | 'key-chord';
+export type UiAutomationTarget = { automationId?: string; name?: string; namePrefix?: string; controlType?: 'button' | 'checkbox' | 'edit' | 'hyperlink' | 'listitem' | 'menuitem' | 'tabitem' | 'text' | 'window' };
 export type UiAutomationVerification = { target: UiAutomationTarget; name?: string; value?: string; selected?: boolean };
-export type UiAutomationRequest = { id: string; operation: UiAutomationOperation; handle?: number; maxElements?: number; target?: UiAutomationTarget; text?: string; direction?: 'up' | 'down' | 'left' | 'right'; amount?: 'small' | 'large'; windowState?: 'minimize' | 'maximize' | 'normal'; verification?: UiAutomationVerification };
+export type UiAutomationRequest = { id: string; operation: UiAutomationOperation; handle?: number; maxElements?: number; target?: UiAutomationTarget; destinationTarget?: UiAutomationTarget; text?: string; keys?: string[]; direction?: 'up' | 'down' | 'left' | 'right'; amount?: 'small' | 'large'; windowState?: 'minimize' | 'maximize' | 'normal'; verification?: UiAutomationVerification };
 export type UiAutomationResponse = { Ok: boolean; Message: string; Data?: unknown };
 export class UiAutomationService {
   private active = new Map<string, ChildProcess>();
@@ -51,13 +51,13 @@ function validate(value: unknown): UiAutomationRequest {
   if (!isObject(value)) throw new Error('Invalid UI Automation request.');
   const x = value;
   if (typeof x.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(x.id)) throw new Error('Invalid request identifier.');
-  if (!['user-context', 'foreground', 'windows', 'controls', 'focus', 'close-window', 'invoke', 'set-value', 'read-value', 'press-enter', 'scroll', 'scroll-into-view', 'select-tab', 'close-tab', 'window-state'].includes(String(x.operation))) throw new Error('Unsupported UI Automation operation.');
+  if (!['user-context', 'foreground', 'windows', 'controls', 'focus', 'close-window', 'invoke', 'activate', 'set-value', 'read-value', 'press-enter', 'scroll', 'scroll-into-view', 'select-tab', 'close-tab', 'window-state', 'move-pointer', 'click', 'drag-drop', 'key-chord'].includes(String(x.operation))) throw new Error('Unsupported UI Automation operation.');
   if (x.handle !== undefined && (!isSafePositiveInteger(x.handle))) throw new Error('Invalid window handle.');
   if (x.maxElements !== undefined && (!isSafePositiveInteger(x.maxElements) || x.maxElements > 200)) throw new Error('Invalid maximum control count.');
   const operation = x.operation as UiAutomationOperation;
   if (operation === 'close-window' && !isSafePositiveInteger(x.handle)) throw new Error('Window close requires an explicit handle.');
   const target = x.target === undefined ? undefined : validateTarget(x.target);
-  if (['invoke', 'set-value', 'read-value', 'press-enter', 'scroll-into-view', 'select-tab', 'close-tab', 'window-state'].includes(operation) && !target) throw new Error('This operation requires a structured control target.');
+  if (['invoke', 'activate', 'set-value', 'read-value', 'press-enter', 'scroll-into-view', 'select-tab', 'close-tab', 'window-state', 'move-pointer', 'click', 'drag-drop', 'key-chord'].includes(operation) && !target) throw new Error('This operation requires a structured control target.');
   if (operation === 'press-enter' && !isSafePositiveInteger(x.handle)) throw new Error('Address entry requires an explicit browser handle.');
   if (x.text !== undefined && (typeof x.text !== 'string' || x.text.length > 2_000)) throw new Error('Invalid text entry.');
   if (operation === 'set-value' && typeof x.text !== 'string') throw new Error('Text entry is required.');
@@ -66,13 +66,17 @@ function validate(value: unknown): UiAutomationRequest {
   if (x.windowState !== undefined && !['minimize', 'maximize', 'normal'].includes(String(x.windowState))) throw new Error('Invalid window state.');
   if (operation === 'window-state' && x.windowState === undefined) throw new Error('A window state is required.');
   const verification = x.verification === undefined ? undefined : validateVerification(x.verification);
-  return { id: x.id, operation, ...(typeof x.handle === 'number' ? { handle: x.handle } : {}), ...(typeof x.maxElements === 'number' ? { maxElements: x.maxElements } : {}), ...(target ? { target } : {}), ...(typeof x.text === 'string' ? { text: x.text } : {}), ...(x.direction ? { direction: x.direction as UiAutomationRequest['direction'] } : {}), ...(x.amount ? { amount: x.amount as UiAutomationRequest['amount'] } : {}), ...(x.windowState ? { windowState: x.windowState as UiAutomationRequest['windowState'] } : {}), ...(verification ? { verification } : {}) };
+  const destinationTarget = x.destinationTarget === undefined ? undefined : validateTarget(x.destinationTarget);
+  if (operation === 'drag-drop' && !destinationTarget) throw new Error('Drag and drop requires a structured destination selector.');
+  if ((operation === 'click' || operation === 'drag-drop') && !verification) throw new Error('Mouse actions require a structured post-action verification.');
+  if (operation === 'key-chord' && (!verification || !Array.isArray(x.keys) || x.keys.length < 1 || x.keys.length > 4 || x.keys.some((key) => typeof key !== 'string' || !/^(?:CTRL|CONTROL|SHIFT|ALT|ENTER|TAB|ESC|SPACE|BACKSPACE|DELETE|HOME|END|PAGEUP|PAGEDOWN|UP|DOWN|LEFT|RIGHT|[A-Z0-9]|F(?:[1-9]|1[0-2]))$/i.test(key)))) throw new Error('Keyboard chords require an allowed key sequence and structured verification.');
+  return { id: x.id, operation, ...(typeof x.handle === 'number' ? { handle: x.handle } : {}), ...(typeof x.maxElements === 'number' ? { maxElements: x.maxElements } : {}), ...(target ? { target } : {}), ...(destinationTarget ? { destinationTarget } : {}), ...(typeof x.text === 'string' ? { text: x.text } : {}), ...(Array.isArray(x.keys) ? { keys: x.keys as string[] } : {}), ...(x.direction ? { direction: x.direction as UiAutomationRequest['direction'] } : {}), ...(x.amount ? { amount: x.amount as UiAutomationRequest['amount'] } : {}), ...(x.windowState ? { windowState: x.windowState as UiAutomationRequest['windowState'] } : {}), ...(verification ? { verification } : {}) };
 }
 function validateTarget(value: unknown): UiAutomationTarget {
   if (!isObject(value)) throw new Error('Invalid control selector.');
   const automationId = shortText(value.automationId); const name = shortText(value.name); const namePrefix = shortText(value.namePrefix); const controlType = value.controlType;
   if (!automationId && !name && !namePrefix && controlType === undefined) throw new Error('A control selector must not be empty.');
-  if (controlType !== undefined && !['button', 'checkbox', 'edit', 'hyperlink', 'listitem', 'menuitem', 'tabitem', 'window'].includes(String(controlType))) throw new Error('Unsupported control type.');
+  if (controlType !== undefined && !['button', 'checkbox', 'edit', 'hyperlink', 'listitem', 'menuitem', 'tabitem', 'text', 'window'].includes(String(controlType))) throw new Error('Unsupported control type.');
   return { ...(automationId ? { automationId } : {}), ...(name ? { name } : {}), ...(namePrefix ? { namePrefix } : {}), ...(controlType ? { controlType: controlType as UiAutomationTarget['controlType'] } : {}) };
 }
 function validateVerification(value: unknown): UiAutomationVerification {

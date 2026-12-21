@@ -13,7 +13,7 @@ const MOUSE_FOLLOW_RESTART_GAP = 52;
 const FOLLOW_STOP_DELAY_MS = 240;
 const AVATAR_HITBOX = { left: 145, right: 145, top: 165, bottom: 150 };
 const AVATAR_EDGE_MARGIN = 26;
-export type WalkDirection = 'LEFT' | 'RIGHT';
+export type WalkDirection = 'LEFT' | 'RIGHT' | 'UP' | 'DOWN' | 'UP_LEFT' | 'UP_RIGHT' | 'DOWN_LEFT' | 'DOWN_RIGHT';
 export type WalkPhase = 'IDLE' | 'TURNING' | 'WALKING' | 'STOPPING';
 export type VisualMovementTest = 'idle-window-move' | 'drag';
 export interface AutonomousWalkState {
@@ -56,6 +56,15 @@ export class CompanionWindow {
   private mouseFollowVelocity = { x: 0, y: 0 };
   private mouseFollowing = false;
   private previousMouseFollowStep = 0;
+  private targetWalkDestination: { x: number; y: number } | undefined;
+  private targetWalkDirection: WalkDirection | null = null;
+  private targetWalkTimer: NodeJS.Timeout | undefined;
+  private targetWalkStopTimer: NodeJS.Timeout | undefined;
+  private targetWalkSignal: AbortSignal | undefined;
+  private targetWalkAbort: (() => void) | undefined;
+  private resolveTargetWalk: ((arrived: boolean) => void) | undefined;
+  private previousTargetWalkStep = 0;
+  private targetWalkActive = false;
   private clickThrough = false;
   private dragging = false;
   private interactionRegions: InteractionRegion[] = [];
@@ -110,12 +119,14 @@ export class CompanionWindow {
     this.window.loadURL(url);
 
     this.window.on('closed', () => {
+      this.cancelTargetWalk();
       this.stopAutonomousWalking();
       this.stopMouseFollow(true);
       if (this.persistTimer) clearTimeout(this.persistTimer);
       if (this.visualTestTimer) clearInterval(this.visualTestTimer);
       if (this.interactionTimer) clearInterval(this.interactionTimer);
       if (this.mouseFollowTimer) clearInterval(this.mouseFollowTimer);
+      if (this.targetWalkStopTimer) clearTimeout(this.targetWalkStopTimer);
       this.persistTimer = undefined;
       this.interactionTimer = undefined;
       this.window = null;
@@ -145,6 +156,35 @@ export class CompanionWindow {
     };
   }
 
+  getAvatarScreenPosition(): AvatarOverlayPosition { return { ...this.avatarPosition }; }
+
+  /** Walks to a same-display target in DIPs after the renderer has turned the body. */
+  walkToTarget(destination: { x: number; y: number }, facingAngle: number, signal?: AbortSignal): Promise<boolean> {
+    if (!this.window || !this.window.isVisible() || this.autoPaused || this.dragging || signal?.aborted || this.targetWalkActive) return Promise.resolve(false);
+    const targetDisplay = screen.getDisplayNearestPoint(destination);
+    const currentDisplay = screen.getDisplayMatching(this.overlayBounds);
+    if (targetDisplay.id !== currentDisplay.id) return Promise.resolve(false);
+    const target = this.clampAvatarPositionContinuous(destination.x, destination.y, this.overlayBounds);
+    const dx = target.x - this.avatarPosition.x;
+    const dy = target.y - this.avatarPosition.y;
+    if (Math.hypot(dx, dy) < 1) return Promise.resolve(true);
+    this.stopAutonomousWalking();
+    this.stopMouseFollow(true);
+    this.targetWalkDestination = target;
+    this.targetWalkDirection = directionFor(dx, dy);
+    this.targetWalkActive = true;
+    this.previousTargetWalkStep = 0;
+    return new Promise((resolve) => {
+      this.resolveTargetWalk = resolve;
+      this.targetWalkSignal = signal;
+      this.targetWalkAbort = () => this.finishTargetWalk(false, true);
+      signal?.addEventListener('abort', this.targetWalkAbort, { once: true });
+      this.emitWalkState('TURNING', this.targetWalkDirection, false, facingAngle);
+    });
+  }
+
+  cancelTargetWalk(): void { this.finishTargetWalk(false, true); }
+
   confirmTurn(sequence: number): void {
     if (
       this.walkState.phase !== 'TURNING'
@@ -152,6 +192,12 @@ export class CompanionWindow {
       || this.autoPaused
       || !this.window?.isVisible()
     ) return;
+    if (this.targetWalkDestination && this.targetWalkDirection) {
+      this.emitWalkState('WALKING', this.targetWalkDirection, true, this.walkState.facingAngle);
+      this.previousTargetWalkStep = Date.now();
+      this.targetWalkTimer = setInterval(() => this.advanceTargetWalk(), 16);
+      return;
+    }
     if (this.mouseFollowing) {
       this.emitWalkState('WALKING', null, true, this.walkState.facingAngle);
       this.previousMouseFollowStep = Date.now();
@@ -210,6 +256,7 @@ export class CompanionWindow {
 
   setAutonomousPaused(paused: boolean): void {
     if (this.autoPaused === paused) return;
+    if (paused) this.cancelTargetWalk();
     this.autoPaused = paused;
     this.stopAutonomousWalking();
     if (paused) this.stopMouseFollow();
@@ -402,6 +449,7 @@ export class CompanionWindow {
   }
 
   private advanceMouseFollow(): void {
+    if (this.targetWalkActive) return;
     const settings = this.settings.get();
     if (!settings.mouseFollow || !this.window || this.window.isDestroyed() || !this.window.isVisible() || this.autoPaused || this.dragging) {
       this.stopMouseFollow();
@@ -494,6 +542,51 @@ export class CompanionWindow {
     if (angularDistance(this.walkState.facingAngle ?? 0, heading) > 0.018) this.emitWalkState('WALKING', null, true, heading);
   }
 
+  private advanceTargetWalk(): void {
+    const target = this.targetWalkDestination;
+    if (!target || this.autoPaused || this.dragging || !this.window?.isVisible()) { this.finishTargetWalk(false, true); return; }
+    const now = Date.now();
+    const elapsed = Math.min(0.08, Math.max(0.001, (now - this.previousTargetWalkStep) / 1000));
+    this.previousTargetWalkStep = now;
+    const dx = target.x - this.avatarPosition.x;
+    const dy = target.y - this.avatarPosition.y;
+    const remaining = Math.hypot(dx, dy);
+    if (remaining <= 1) { this.setAvatarPosition(target.x, target.y, false); this.finishTargetWalk(true); return; }
+    const deceleration = WALK_PIXELS_PER_SECOND * 3;
+    const speed = Math.min(WALK_PIXELS_PER_SECOND, Math.sqrt(2 * deceleration * remaining));
+    const distance = Math.min(remaining, speed * elapsed);
+    this.setAvatarPosition(this.avatarPosition.x + dx / remaining * distance, this.avatarPosition.y + dy / remaining * distance, false);
+  }
+
+  private finishTargetWalk(arrived: boolean, immediate = false): void {
+    if (!this.targetWalkActive) return;
+    if (this.targetWalkTimer) clearInterval(this.targetWalkTimer);
+    this.targetWalkTimer = undefined;
+    if (this.targetWalkStopTimer) clearTimeout(this.targetWalkStopTimer);
+    this.targetWalkStopTimer = undefined;
+    if (this.targetWalkSignal && this.targetWalkAbort) this.targetWalkSignal.removeEventListener('abort', this.targetWalkAbort);
+    this.targetWalkSignal = undefined;
+    this.targetWalkAbort = undefined;
+    this.targetWalkDestination = undefined;
+    const direction = this.targetWalkDirection;
+    this.targetWalkDirection = null;
+    const resolve = this.resolveTargetWalk;
+    this.resolveTargetWalk = undefined;
+    if (immediate || !this.window?.isVisible()) {
+      this.targetWalkActive = false;
+      if (this.window?.isVisible()) this.emitWalkState('IDLE', null, false, this.walkState.facingAngle);
+      resolve?.(arrived);
+      return;
+    }
+    this.emitWalkState('STOPPING', direction, false, this.walkState.facingAngle);
+    this.targetWalkStopTimer = setTimeout(() => {
+      this.targetWalkStopTimer = undefined;
+      this.targetWalkActive = false;
+      if (this.window?.isVisible()) this.emitWalkState('IDLE', null, false, this.walkState.facingAngle);
+      resolve?.(arrived);
+    }, 240);
+  }
+
   private stopMouseFollow(immediate = false): void {
     this.mouseFollowing = false;
     this.mouseFollowPosition = undefined;
@@ -573,4 +666,11 @@ export class CompanionWindow {
 
 function angularDistance(a: number, b: number): number {
   return Math.abs(Math.atan2(Math.sin(b - a), Math.cos(b - a)));
+}
+
+function directionFor(dx: number, dy: number): WalkDirection {
+  const ax = Math.abs(dx); const ay = Math.abs(dy);
+  if (ax > ay * 1.7) return dx < 0 ? 'LEFT' : 'RIGHT';
+  if (ay > ax * 1.7) return dy < 0 ? 'UP' : 'DOWN';
+  return dy < 0 ? dx < 0 ? 'UP_LEFT' : 'UP_RIGHT' : dx < 0 ? 'DOWN_LEFT' : 'DOWN_RIGHT';
 }

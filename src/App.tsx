@@ -4,7 +4,8 @@ import { LocalSpeechController } from './voice/LocalSpeechController';
 import { PushToTalkRecorder } from './voice/PushToTalkRecorder';
 
 type RoutineStep = 'idle' | 'arms-crossed' | 'sit-down';
-type ChatMessage = { id: string; role: 'user' | 'assistant'; text: string; response?: YlwAiResponse };
+type SpatialReachCue = { actionId: string; targetPoint: { x: number; y: number } };
+type ChatMessage = { id: string; role: 'user' | 'assistant'; text: string; response?: YlwAiResponse; taskId?: string; choices?: Array<{ id: string; label: string; description?: string }>; awaitingClarification?: boolean };
 
 const ROUTINE: Record<RoutineStep, { id: string; loop: boolean; next: RoutineStep; holdMs: number }> = {
   idle: { id: 'idle/happy-idle.vrma', loop: true, next: 'arms-crossed', holdMs: 9000 },
@@ -32,6 +33,7 @@ export default function App() {
   const [chatText, setChatText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   const [chatBusy, setChatBusy] = useState(false);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [privacyDashboardOpen, setPrivacyDashboardOpen] = useState(false);
@@ -45,9 +47,16 @@ export default function App() {
   const [geminiKey, setGeminiKey] = useState('');
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [recognizerNotice, setRecognizerNotice] = useState('');
+  const [modelDownloadProgress, setModelDownloadProgress] = useState<{ received: number; total: number } | null>(null);
   const [listening, setListening] = useState(false);
+  const [taskReaction, setTaskReaction] = useState<'success' | 'problem' | null>(null);
+  const [microphones, setMicrophones] = useState<MediaDeviceInfo[]>([]);
+  const [microphoneId, setMicrophoneId] = useState('');
+  const [inputLevel, setInputLevel] = useState(0);
+  const [recognitionLanguage, setRecognitionLanguage] = useState<'auto' | 'en' | 'ta'>('en');
   const [routineStep, setRoutineStep] = useState<RoutineStep>('idle');
   const [routinePauseUntil, setRoutinePauseUntil] = useState(0);
+  const [spatialReachCue, setSpatialReachCue] = useState<SpatialReachCue | null>(null);
   const visualTest = useMemo(() => new URLSearchParams(window.location.search).get('visualTest'), []);
   const idleAnimationIds = useMemo(() => animations.filter((animation) => animation.category === 'idle').map((animation) => animation.id), [animations]);
   const animationIds = useMemo(() => animations.map((animation) => animation.id), [animations]);
@@ -140,6 +149,13 @@ export default function App() {
     setAnimationPanelOpen(false);
     setSettingsOpen(true);
   }, []);
+  const finishAvatarAnimation = useCallback((id: string) => {
+    finishAnimationPreview(id);
+  }, [finishAnimationPreview]);
+  const finishSpatialReach = useCallback((actionId: string, reached: boolean) => {
+    setRoutinePauseUntil(Date.now() + 12_000);
+    window.ylw.spatial.gestureComplete(actionId, reached);
+  }, []);
 
   useEffect(() => {
     refreshSettings();
@@ -167,6 +183,26 @@ export default function App() {
     });
     const stopWalkState = window.ylw.onWalkState(queueWalkStateForUi);
     const stopAvatarPosition = window.ylw.onAvatarPosition(queueAvatarPositionForUi);
+    const stopSpatial = window.ylw.spatial.onState((state) => {
+      if (state.phase === 'REACH_OR_GESTURE' && state.taskId) {
+        setRoutinePauseUntil(Date.now() + 12_000);
+        if (!state.targetPoint) {
+          setSpatialReachCue(null);
+          window.ylw.spatial.gestureComplete(state.taskId, false);
+          return;
+        }
+        setSpatialReachCue({ actionId: state.taskId, targetPoint: state.targetPoint });
+        return;
+      }
+      if (state.phase !== 'EXECUTE_APPROVED_ACTION') {
+        setSpatialReachCue(null);
+        setRoutinePauseUntil(Date.now() + 500);
+      }
+      if (state.phase === 'CANCELLED') {
+        setSpatialReachCue(null);
+        return;
+      }
+    });
     const stopAiStream = window.ylw.ai.onStream((event) => {
       if (event.id !== activeChatRequest.current || !event.delta) return;
       setChatMessages((previous) => previous.map((message) => message.id === event.id && message.role === 'assistant'
@@ -177,25 +213,31 @@ export default function App() {
       if (event.type === 'task-failed' || event.type === 'task-cancelled') say(event.message);
     });
     const stopPushToTalk = window.ylw.voice.onPushToTalk(() => { void toggleListening(); });
+    const stopModelDownload = window.ylw.voice.onModelDownloadProgress((value) => setModelDownloadProgress(value));
     const stopReminder = window.ylw.reminders.onDelivered((value) => {
       const announcement = `${value.missed ? 'Missed reminder' : 'Reminder'}: ${value.title}`;
       say(announcement);
       if (!settingsRef.current?.quietMode) speechRef.current?.speak(announcement, 1);
     });
     const stopMedia = window.ylw.media.onChanged((event) => {
-      if (!settingsRef.current?.mediaAwarenessEnabled || !settingsRef.current.watchTogetherEnabled || settingsRef.current.quietMode || activeChatRequest.current || activeLocalTask.current) return;
-      if (Date.now() - lastMediaCommentAt.current < 10 * 60_000) return;
+      const currentSettings = settingsRef.current;
+      if (!currentSettings?.mediaAwarenessEnabled || !currentSettings.watchTogetherEnabled || currentSettings.quietMode || currentSettings.focusModeEnabled || !currentSettings.autonomousBehaviourEnabled || activeChatRequest.current || activeLocalTask.current) return;
+      const cooldown = currentSettings.interactionFrequency === 'low' ? 20 : currentSettings.interactionFrequency === 'high' ? 5 : 10;
+      if (Date.now() - lastMediaCommentAt.current < cooldown * 60_000) return;
       lastMediaCommentAt.current = Date.now();
-      if (event.kind === 'started') say(event.title ? `Enjoy ${event.title}!` : 'Enjoy the music!');
-      else if (event.kind === 'stopped') say('Media paused.');
-      else if (event.title) say(`Now playing: ${event.title}`);
+      const announcement = event.kind === 'started' ? event.title ? `Enjoy ${event.title}!` : 'Enjoy the music!'
+        : event.kind === 'stopped' ? 'Media paused.'
+          : event.title ? `Now playing: ${event.title}` : '';
+      if (announcement) { say(announcement); speechRef.current?.speak(announcement, 0); }
     });
     const stopContext = window.ylw.companion.onContext((event) => {
       if (!settingsRef.current?.activeWindowAwarenessEnabled || settingsRef.current.quietMode || settingsRef.current.focusModeEnabled) return;
       if (!settingsRef.current.autonomousBehaviourEnabled || activeChatRequest.current || activeLocalTask.current) return;
       const announcement = event.kind === 'break-suggestion'
         ? `You've been active for about ${event.activeMinutes} minutes. Want to take a short break?`
-        : `${event.application} is open. Let me know if you need a hand.`;
+        : event.kind === 'welcome-back'
+          ? welcomeBackMessage(settingsRef.current?.humourFrequency ?? 'normal')
+          : `${event.application} is open. Let me know if you need a hand.`;
       say(announcement);
       if (!settingsRef.current?.quietMode) speechRef.current?.speak(announcement, 0);
     });
@@ -212,9 +254,11 @@ export default function App() {
       stopOpenAnimationPanel();
       stopWalkState();
       stopAvatarPosition();
+      stopSpatial();
       stopAiStream();
       stopTaskEvents();
       stopPushToTalk();
+      stopModelDownload();
       stopReminder();
       stopMedia();
       stopContext();
@@ -223,7 +267,7 @@ export default function App() {
       window.clearTimeout(previewFallbackTimer.current);
       window.clearTimeout(avatarPositionRenderTimer.current);
     };
-  }, [issueAnimation, queueAvatarPositionForUi, queueWalkStateForUi, refreshAiStatus, refreshSettings, say, visualTest]);
+  }, [queueAvatarPositionForUi, queueWalkStateForUi, refreshAiStatus, refreshSettings, say]);
 
   useEffect(() => {
     if (typeof speechSynthesis === 'undefined') return;
@@ -305,6 +349,23 @@ export default function App() {
     if (visualTest !== 'stationary-walk' || !animations.length) return;
     issueAnimation('play', 'moves/walk.vrma', true);
   }, [animations.length, issueAnimation, visualTest]);
+
+  useEffect(() => {
+    if (animationPanelOpen || visualTest) return;
+    const id = listening ? 'Custom/hearing.vrma' : chatBusy ? 'reaction/thinking.vrma' : undefined;
+    if (!id || !animations.some((animation) => animation.id === id)) return;
+    issueAnimation('play', id, true);
+    return () => issueAnimation('stop');
+  }, [animationPanelOpen, animations, chatBusy, issueAnimation, listening, visualTest]);
+
+  useEffect(() => {
+    if (!taskReaction || listening || chatBusy || animationPanelOpen || visualTest) return;
+    const id = taskReaction === 'success' ? 'reaction/happy.vrma' : 'reaction/shrug.vrma';
+    if (!animations.some((animation) => animation.id === id)) { setTaskReaction(null); return; }
+    issueAnimation('play', id);
+    const timer = window.setTimeout(() => setTaskReaction(null), animationDurationMs(id));
+    return () => window.clearTimeout(timer);
+  }, [animationDurationMs, animationPanelOpen, animations, chatBusy, issueAnimation, listening, taskReaction, visualTest]);
 
   useEffect(() => {
     if (visualTest !== 'typing-look') return;
@@ -423,35 +484,69 @@ export default function App() {
         if (!status.available) { setRecognizerNotice(`${status.message} whisper.cpp tiny/base models are typically about 75–150 MB; multilingual models are larger.`); return; }
         speechRef.current?.stop();
         recorderRef.current ??= new PushToTalkRecorder();
-        await recorderRef.current.start(); setListening(true); setRecognizerNotice('Listening locally…');
+        await recorderRef.current.start(microphoneId || undefined, setInputLevel); setListening(true); setRecognizerNotice('Listening locally…');
       } catch (error) { setRecognizerNotice(error instanceof Error ? error.message : 'Microphone recording could not start.'); }
       return;
     }
     try {
-      const wav = await recorderRef.current?.stop(); setListening(false);
+      const wav = await recorderRef.current?.stop(); setListening(false); setInputLevel(0);
       if (!wav) throw new Error('No local recording is available.');
       setRecognizerNotice('Transcribing locally…');
-      const transcript = await window.ylw.voice.transcribe(wav);
+      const transcript = await window.ylw.voice.transcribe(wav, recognitionLanguage);
       setChatText(transcript.text); setRecognizerNotice(`Recognized (${transcript.language}): ${transcript.text}`);
       sendChat(transcript.text);
     } catch (error) { setListening(false); setRecognizerNotice(error instanceof Error ? error.message : 'Local transcription failed.'); }
   };
+  useEffect(() => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    void navigator.mediaDevices.enumerateDevices().then((devices) => setMicrophones(devices.filter((device) => device.kind === 'audioinput'))).catch(() => setRecognizerNotice('Microphone devices are unavailable. Allow microphone access and retry.'));
+    const changed = () => { void navigator.mediaDevices.enumerateDevices().then((devices) => setMicrophones(devices.filter((device) => device.kind === 'audioinput'))); };
+    navigator.mediaDevices.addEventListener('devicechange', changed);
+    return () => navigator.mediaDevices.removeEventListener('devicechange', changed);
+  }, []);
   const sendChat = (recognizedText?: string) => {
     const text = (recognizedText ?? chatText).trim();
     if (!text || chatBusy) return;
+    if (pendingTaskId) {
+      const source = [...chatMessages].reverse().find((item) => item.taskId === pendingTaskId && (item.choices?.length || item.awaitingClarification));
+      if (/^(cancel|stop|never mind)$/i.test(text)) { window.ylw.tasks.cancel(pendingTaskId); setPendingTaskId(null); setChatText(''); say('Task cancelled.'); return; }
+      if (source?.awaitingClarification) { setChatText(''); void continueClarification(pendingTaskId, text); return; }
+      const ordinalWords: Record<string, string> = { first: '1', one: '1', second: '2', two: '2', third: '3', three: '3', fourth: '4', four: '4', fifth: '5', five: '5', sixth: '6', six: '6', seventh: '7', seven: '7', eighth: '8', eight: '8', ninth: '9', nine: '9', tenth: '10', ten: '10' };
+      const ordinal = text.match(/^(?:the\s+)?(first|one|second|two|third|three|fourth|four|fifth|five|sixth|six|seventh|seven|eighth|eight|ninth|nine|tenth|ten)(?:\s+(?:one|profile|option))?$/i)?.[1]?.toLowerCase();
+      const number = text.match(/^(?:the\s+)?(?:number\s+)?(\d+)(?:st|nd|rd|th)?(?:\s+(?:profile|option))?$/i)?.[1] ?? (ordinal ? ordinalWords[ordinal] : undefined);
+      const matches = source?.choices?.filter((choice, index) => number ? index === Number(number) - 1 : choice.label.toLowerCase() === text.toLowerCase() || choice.label.toLowerCase().includes(text.toLowerCase()) || choice.description?.toLowerCase().includes(text.toLowerCase()));
+      const referential = /^(?:that one|that|this one|this|open it|use it|open the selected one)$/i.test(text);
+      const resolvedMatches = referential && source?.choices?.length === 1 ? source.choices : matches;
+      if (resolvedMatches?.length === 1) { setChatText(''); void resumePendingTask(pendingTaskId, resolvedMatches[0].id); return; }
+      if (resolvedMatches && resolvedMatches.length > 1) { say('That name matches more than one option. Please choose its number.'); return; }
+      if (source?.choices?.length) { say('Choose one of the listed options, or say cancel.'); return; }
+    }
     const id = `chat_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     activeChatRequest.current = id;
     setChatText('');
     setChatBusy(true);
-    setChatMessages((previous) => [...previous.slice(-9), { id: `${id}_user`, role: 'user', text }, { id, role: 'assistant', text: '' }]);
+    setChatMessages((previous) => [...previous.slice(-9), { id: `${id}_user`, role: 'user', text }, { id, role: 'assistant', text: 'Understanding request…' }]);
     void window.ylw.memory.command(text).then(async (memoryResult) => {
       if (memoryResult.handled) return { id, reply: memoryResult.reply ?? '', emotion: 'neutral' as const, intent: 'conversation' as const };
       const task = await window.ylw.tasks.plan(text);
       if (activeChatRequest.current !== id) return null;
+      if (task.status === 'unsupported' && task.title !== 'conversation' && task.title !== 'information' && task.title !== 'reasoning' && task.title !== 'joke') return { id, reply: 'Failed. ' + task.message, emotion: 'curious' as const, intent: 'desktop-task' as const };
       if (task.status !== 'unsupported') {
         activeLocalTask.current = task.id;
+        if (task.status === 'queued') setChatMessages((previous) => previous.map((message) => message.id === id ? { ...message, text: 'Executing action…' } : message));
         const completed = task.status === 'queued' ? await window.ylw.tasks.execute(task.id) : task;
-        return { id, reply: completed.message, emotion: 'curious' as const, intent: 'desktop-task' as const, toolRequest: { kind: 'desktop-task' as const, summary: completed.title, executable: false as const } };
+        if (completed.status === 'awaiting-selection' && completed.choices?.length) {
+          setPendingTaskId(completed.id);
+          return { id, reply: completed.message, emotion: 'curious' as const, intent: 'desktop-task' as const, taskId: completed.id, choices: completed.choices };
+        }
+        if (completed.status === 'awaiting-clarification') {
+          setPendingTaskId(completed.id);
+          return { id, reply: completed.message, emotion: 'curious' as const, intent: 'desktop-task' as const, taskId: completed.id, awaitingClarification: true };
+        }
+        const state = completed.status === 'completed' ? 'Successfully completed.' : completed.status === 'partial' ? 'Partially completed.' : completed.status === 'awaiting-confirmation' ? 'Waiting for confirmation.' : completed.status === 'failed' ? 'Failed.' : completed.status === 'cancelled' ? 'Cancelled.' : 'Unable to execute.';
+        if (completed.status === 'completed') setTaskReaction('success');
+        else if (completed.status === 'partial' || completed.status === 'failed') setTaskReaction('problem');
+        return { id, reply: state + ' ' + completed.message, emotion: 'curious' as const, intent: 'desktop-task' as const };
       }
       return window.ylw.ai.chat({ id, text });
     }).then((response) => {
@@ -459,7 +554,7 @@ export default function App() {
       if (!response) return;
       if (activeChatRequest.current !== id) return;
       setChatMessages((previous) => previous.map((message) => message.id === id
-        ? { ...message, text: message.text || response.reply, response }
+        ? { ...message, text: !message.text || message.text === 'Understanding request…' || message.text === 'Executing action…' ? response.reply : message.text, response, ...('taskId' in response && response.taskId ? { taskId: response.taskId } : {}), ...('choices' in response && response.choices?.length ? { choices: response.choices } : {}), ...('awaitingClarification' in response && response.awaitingClarification ? { awaitingClarification: true } : {}) }
         : message));
       if (response.reply && !settings?.quietMode) speechRef.current?.speak(response.reply, response.intent === 'joke' ? 1 : 0);
       setChatBusy(false);
@@ -469,7 +564,7 @@ export default function App() {
       if (activeChatRequest.current !== id) return;
       const textMessage = readableAiError(error);
       setChatMessages((previous) => previous.map((message) => message.id === id
-        ? { ...message, text: message.text || textMessage }
+        ? { ...message, text: !message.text || message.text === 'Understanding request…' || message.text === 'Executing action…' ? textMessage : message.text }
         : message));
       setChatBusy(false);
       activeChatRequest.current = null;
@@ -487,12 +582,61 @@ export default function App() {
       ? { ...message, text: 'Reply cancelled.' }
       : message));
   };
+  const continueClarification = async (taskId: string, answer: string) => {
+    const id = `clarify_${Date.now()}`;
+    setChatBusy(true); activeLocalTask.current = taskId; activeChatRequest.current = id;
+    setChatMessages((previous) => [...previous, { id: `${id}_user`, role: 'user', text: answer }, { id, role: 'assistant', text: 'Updating the task…' }]);
+    try {
+      const replanned = await window.ylw.tasks.clarify(taskId, answer);
+      const task = replanned.status === 'queued' ? await window.ylw.tasks.execute(taskId) : replanned;
+      const waiting = task.status === 'awaiting-selection' || task.status === 'awaiting-clarification';
+      setPendingTaskId(waiting ? task.id : null);
+      const state = task.status === 'completed' ? 'Successfully completed.' : task.status === 'partial' ? 'Partially completed.' : waiting ? task.message : `${task.status}.`;
+      if (task.status === 'completed') setTaskReaction('success');
+      else if (task.status === 'partial' || task.status === 'failed') setTaskReaction('problem');
+      setChatMessages((previous) => previous.map((item) => item.id === id ? { ...item, text: `${state} ${task.message}`, ...(task.choices?.length ? { taskId: task.id, choices: task.choices } : {}), ...(task.status === 'awaiting-clarification' ? { taskId: task.id, awaitingClarification: true } : {}) } : item));
+      if (!settings?.quietMode) speechRef.current?.speak(`${state} ${task.message}`, 0);
+    } catch (error) {
+      setPendingTaskId(null); say(error instanceof Error ? error.message : 'The task could not continue.');
+    } finally { activeLocalTask.current = null; if (activeChatRequest.current === id) activeChatRequest.current = null; setChatBusy(false); }
+  };
+  const resumePendingTask = async (taskId: string, choiceId: string) => {
+    setChatBusy(true);
+    const selectedLabel = [...chatMessages].reverse().find((item) => item.taskId === taskId)?.choices?.find((choice) => choice.id === choiceId)?.label ?? 'Selected option';
+    setChatMessages((previous) => [...previous, { id: `choice_${Date.now()}`, role: 'user', text: selectedLabel }, { id: `resume_${Date.now()}`, role: 'assistant', text: 'Resuming task…' }]);
+    try {
+      const task = await window.ylw.tasks.resume(taskId, choiceId);
+      setPendingTaskId(task.status === 'awaiting-selection' ? task.id : null);
+      const state = task.status === 'completed' ? 'Successfully completed.' : task.status === 'partial' ? 'Partially completed.' : task.status === 'failed' ? 'Failed.' : task.status === 'awaiting-selection' ? task.message : `${task.status}.`;
+      if (task.status === 'completed') setTaskReaction('success');
+      else if (task.status === 'partial' || task.status === 'failed') setTaskReaction('problem');
+      setChatMessages((previous) => previous.map((item) => item.text === 'Resuming task…' ? { ...item, text: `${state} ${task.message}`, ...(task.choices?.length ? { taskId: task.id, choices: task.choices } : {}) } : item));
+      if (!settings?.quietMode) speechRef.current?.speak(`${state} ${task.message}`, 0);
+    } catch (error) {
+      setPendingTaskId(null);
+      say(error instanceof Error ? error.message : 'The task could not resume.');
+    } finally { setChatBusy(false); }
+  };
   const testAiConnection = () => {
     setAiNotice('Testing connection…');
     void window.ylw.ai.testConnection().then((result) => {
       setAiStatus({ provider: 'vireonix', model: 'auto', geminiBackupEnabled: settings?.geminiBackupEnabled ?? false, geminiKeyConfigured: result.geminiKeyConfigured, secureStorageAvailable: result.secureStorageAvailable });
       setAiNotice(result.message);
     }).catch(() => setAiNotice('AI connection test failed.'));
+  };
+  const downloadVoiceModel = () => {
+    setModelDownloadProgress({ received: 0, total: 487_601_967 });
+    setRecognizerNotice('Waiting for your approval in the Windows dialog…');
+    void window.ylw.voice.downloadModel().then((result) => {
+      if (result.ok) {
+        setRecognizerNotice('Verified multilingual model installed locally. Choose whisper-cli.exe to finish setup.');
+        setModelDownloadProgress(null);
+        refreshSettings();
+      } else {
+        setModelDownloadProgress(null);
+        setRecognizerNotice(result.cancelled ? 'Model download cancelled.' : 'Model download did not complete.');
+      }
+    }).catch((error: unknown) => { setModelDownloadProgress(null); setRecognizerNotice(readableAiError(error)); });
   };
   const saveGeminiKey = () => {
     void window.ylw.ai.setGeminiKey(geminiKey).then((result) => {
@@ -618,7 +762,9 @@ export default function App() {
         animationIds={animationIds}
         animationCommand={animationCommand}
         onAvatarError={avatarError}
-        onAnimationFinished={finishAnimationPreview}
+        onAnimationFinished={finishAvatarAnimation}
+        interactionCue={spatialReachCue}
+        onInteractionComplete={finishSpatialReach}
         lookDown={isTyping}
         showPalmControls={palmMenuOpen}
         onPalmPositions={updatePalmPositions}
@@ -672,9 +818,15 @@ export default function App() {
           <label className="follow-range">Speech speed <input type="range" min="0.7" max="1.4" step="0.1" value={settings.speechRate} onChange={(event) => updateSettings({ speechRate: Number(event.target.value) })} /><span>{settings.speechRate.toFixed(1)}</span></label>
           <label className="follow-range">Speech volume <input type="range" min="0" max="1" step="0.05" value={settings.speechVolume} onChange={(event) => updateSettings({ speechVolume: Number(event.target.value) })} /><span>{Math.round(settings.speechVolume * 100)}</span></label>
           <div className="ai-settings-actions"><button onClick={() => updateSettings({ speechMuted: !settings.speechMuted })}>{settings.speechMuted ? 'Unmute speech' : 'Mute speech'}</button><button onClick={() => speechRef.current?.stop()}>Stop speaking</button></div>
-          <div className="ai-provider-note"><strong>Offline push-to-talk</strong><span>{recognizerNotice || 'Requires a user-selected local whisper.cpp executable and model. Audio is deleted after transcription.'}</span></div>
+          <div className="ai-provider-note"><strong>Offline push-to-talk</strong><span>{recognizerNotice || (settings.whisperExecutablePath && settings.whisperModelPath ? 'Local whisper.cpp and multilingual model configured.' : 'Local whisper.cpp components were not detected.')}</span></div>
+          {modelDownloadProgress && <label>Offline model download <progress max={modelDownloadProgress.total} value={modelDownloadProgress.received} /><span>{Math.floor(modelDownloadProgress.received / 1_048_576)} / 465 MiB</span><button onClick={() => window.ylw.voice.cancelModelDownload()}>Cancel download</button></label>}
+          <label>Microphone<select value={microphoneId} onChange={(event) => setMicrophoneId(event.target.value)}><option value="">Default microphone</option>{microphones.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `Microphone ${index + 1}`}</option>)}</select></label>
+          <label>Recognition language<select value={recognitionLanguage} onChange={(event) => setRecognitionLanguage(event.target.value as 'auto' | 'en' | 'ta')}><option value="auto">Automatic (English, Tamil, Tanglish)</option><option value="en">English</option><option value="ta">Tamil</option></select></label>
+          <label>Input level <progress max="1" value={inputLevel} /></label>
+          <button onClick={() => { if (!settings.microphoneAccessEnabled) { setRecognizerNotice('Enable microphone access in Privacy & safety first.'); return; } void toggleListening(); }}>Test microphone / transcribe</button>
           <label>Push-to-talk shortcut <input value={settings.pushToTalkShortcut} maxLength={80} onChange={(event) => updateSettings({ pushToTalkShortcut: event.target.value })} /></label>
-          <div className="ai-settings-actions"><button onClick={() => void window.ylw.voice.chooseWhisperExecutable().then((path) => path && updateSettings({ whisperExecutablePath: path }))}>Choose whisper.exe</button><button onClick={() => void window.ylw.voice.chooseWhisperModel().then((path) => path && updateSettings({ whisperModelPath: path }))}>Choose model</button></div>
+          <div className="ai-settings-actions"><button onClick={() => void window.ylw.voice.openReleasePage()}>Open official whisper.cpp release</button><button onClick={() => void window.ylw.voice.chooseWhisperExecutable().then((path) => path && updateSettings({ whisperExecutablePath: path }))}>Choose whisper.exe</button><button onClick={() => void window.ylw.voice.chooseWhisperModel().then((path) => path && updateSettings({ whisperModelPath: path }))}>Choose model</button></div>
+          <button onClick={downloadVoiceModel} disabled={Boolean(modelDownloadProgress)}>Download multilingual offline model (465 MiB)</button>
           <div className="ai-settings-actions"><button onClick={() => void toggleListening()}>{listening ? 'Stop listening' : 'Push-to-talk'}</button><button onClick={() => { recorderRef.current?.cancel(); window.ylw.voice.cancelTranscription(); setListening(false); setRecognizerNotice('Listening cancelled.'); }}>Cancel listening</button></div>
           <label><input type="checkbox" checked={settings.geminiBackupEnabled} onChange={(event) => updateSettings({ geminiBackupEnabled: event.target.checked })} /> Enable Gemini backup after Vireonix fails</label>
           <label>Gemini backup model <input value={settings.geminiModel} maxLength={120} onChange={(event) => updateSettings({ geminiModel: event.target.value })} placeholder="gemini-2.5-flash" /></label>
@@ -708,7 +860,7 @@ export default function App() {
           <label><input type="checkbox" checked={settings.focusModeEnabled} onChange={(event) => updateSettings({ focusModeEnabled: event.target.checked })} /> Focus mode (suppress companion comments)</label>
           <label>Interaction frequency <select value={settings.interactionFrequency} onChange={(event) => updateSettings({ interactionFrequency: event.target.value as YlwSettings['interactionFrequency'] })}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
           <label><input type="checkbox" checked={settings.applicationControlEnabled} onChange={(event) => updateSettings({ applicationControlEnabled: event.target.checked })} /> Application & system control</label>
-          <label><input type="checkbox" checked={settings.screenCaptureEnabled} onChange={(event) => updateSettings({ screenCaptureEnabled: event.target.checked })} /> Screen capture (not implemented)</label>
+          <label><input type="checkbox" checked={settings.screenCaptureEnabled} onChange={(event) => updateSettings({ screenCaptureEnabled: event.target.checked })} /> One-shot screen capture and local English OCR</label>
           <label><input type="checkbox" checked={settings.microphoneAccessEnabled} onChange={(event) => updateSettings({ microphoneAccessEnabled: event.target.checked })} /> Microphone access for local push-to-talk</label>
           <label><input type="checkbox" checked={settings.localActivityHistoryEnabled} onChange={(event) => updateSettings({ localActivityHistoryEnabled: event.target.checked })} /> Keep redacted local activity history</label>
           <label><input type="checkbox" checked={settings.autonomousBehaviourEnabled} onChange={(event) => updateSettings({ autonomousBehaviourEnabled: event.target.checked })} /> Autonomous companion behaviour</label>
@@ -744,7 +896,8 @@ export default function App() {
       {chatOpen && (
         <section className="chat-composer" ref={chatComposerRef} onPointerDown={stopPanelPointer} onPointerMove={stopPanelPointer} onPointerUp={stopPanelPointer} aria-label="Tell YLW what you need">
           {chatMessages.slice(-3).map((item) => item.text && <div className={`chat-message chat-message-${item.role}`} key={item.id}>
-            {item.text}{item.response?.toolRequest && <small>Task noted — not executed in Phase 1.</small>}
+            {item.text}
+            {item.choices?.map((choice, index) => <button className="chat-task-choice" key={choice.id} onClick={() => item.taskId && void resumePendingTask(item.taskId, choice.id)}>{index + 1}. {choice.label}{choice.description ? ` — ${choice.description}` : ''}</button>)}
           </div>)}
           <div className="chat-input-row"><input
               autoFocus
@@ -772,6 +925,12 @@ export default function App() {
       )}
     </main>
   );
+}
+
+function welcomeBackMessage(frequency: YlwSettings['humourFrequency']): string {
+  const jokes = ['Welcome back! I kept your spot warm.', 'Welcome back! The desktop behaved while you were away.'];
+  const chance = frequency === 'high' ? 0.6 : frequency === 'low' ? 0.12 : 0.32;
+  return Math.random() < chance ? jokes[Math.floor(Math.random() * jokes.length)] : 'Welcome back! Ready when you are.';
 }
 
 function readableAiError(error: unknown): string {

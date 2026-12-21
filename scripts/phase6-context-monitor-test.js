@@ -27,12 +27,15 @@ try {
   monitor.lastApplication = 'chrome';
   monitor.consume('chrome', 0, 8_300_000);
   assert.deepEqual(events.at(-1), { kind: 'break-suggestion', activeMinutes: 30 });
+  monitor.consume('chrome', 120, 8_340_000);
+  monitor.consume('chrome', 0, 8_360_000);
+  assert.deepEqual(events.at(-1), { kind: 'welcome-back' });
   settings.quietMode = true;
-  monitor.consume('Code', 0, 8_350_000);
-  assert.equal(events.length, 3, 'Quiet mode should suppress comments.');
+  monitor.consume('Code', 0, 8_370_000);
+  assert.equal(events.length, 4, 'Quiet mode should suppress comments.');
   settings.quietMode = false;
   settings.activeWindowAwarenessEnabled = false;
   monitor.consume('chrome', 0, 8_400_000);
-  assert.equal(events.length, 3);
+  assert.equal(events.length, 4);
   console.log('Local app awareness, frequency, focus mode and Quiet Mode: passed');
 } finally { monitor.dispose(); }

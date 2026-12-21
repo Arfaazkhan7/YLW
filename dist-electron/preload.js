@@ -56,6 +56,8 @@ const api = {
     tasks: {
         plan: (text) => electron_1.ipcRenderer.invoke('task:plan', text),
         execute: (id) => electron_1.ipcRenderer.invoke('task:execute', id),
+        resume: (id, choiceId) => electron_1.ipcRenderer.invoke('task:resume', id, choiceId),
+        clarify: (id, answer) => electron_1.ipcRenderer.invoke('task:clarify', id, answer),
         cancel: (id) => electron_1.ipcRenderer.send('task:cancel', id),
         get: (id) => electron_1.ipcRenderer.invoke('task:get', id),
         onEvent: (listener) => { const callback = (_event, value) => listener(value); electron_1.ipcRenderer.on('task:event', callback); return () => electron_1.ipcRenderer.removeListener('task:event', callback); },
@@ -64,7 +66,11 @@ const api = {
         recognizerStatus: () => electron_1.ipcRenderer.invoke('voice:recognizer-status'),
         chooseWhisperExecutable: () => electron_1.ipcRenderer.invoke('voice:choose-whisper-executable'),
         chooseWhisperModel: () => electron_1.ipcRenderer.invoke('voice:choose-whisper-model'),
-        transcribe: (wavBase64) => electron_1.ipcRenderer.invoke('voice:transcribe', wavBase64),
+        openReleasePage: () => electron_1.ipcRenderer.invoke('voice:open-release-page'),
+        downloadModel: () => electron_1.ipcRenderer.invoke('voice:download-model'),
+        cancelModelDownload: () => electron_1.ipcRenderer.send('voice:cancel-model-download'),
+        onModelDownloadProgress: (listener) => { const callback = (_event, value) => listener(value); electron_1.ipcRenderer.on('voice:model-download-progress', callback); return () => electron_1.ipcRenderer.removeListener('voice:model-download-progress', callback); },
+        transcribe: (wavBase64, language) => electron_1.ipcRenderer.invoke('voice:transcribe', wavBase64, language),
         cancelTranscription: () => electron_1.ipcRenderer.send('voice:cancel-transcription'),
         onPushToTalk: (listener) => { const callback = () => listener(); electron_1.ipcRenderer.on('voice:push-to-talk', callback); return () => electron_1.ipcRenderer.removeListener('voice:push-to-talk', callback); },
     },
@@ -78,6 +84,10 @@ const api = {
         onContext: (listener) => { const callback = (_event, value) => listener(value); electron_1.ipcRenderer.on('companion:context', callback); return () => electron_1.ipcRenderer.removeListener('companion:context', callback); },
     },
     uia: { status: () => electron_1.ipcRenderer.invoke('uia:status') },
+    spatial: {
+        onState: (listener) => { const callback = (_event, state) => listener(state); electron_1.ipcRenderer.on('spatial:state', callback); return () => electron_1.ipcRenderer.removeListener('spatial:state', callback); },
+        gestureComplete: (actionId, reached) => electron_1.ipcRenderer.send('spatial:gesture-complete', actionId, reached),
+    },
     window: {
         moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),
         setDragging: (active) => electron_1.ipcRenderer.send('window:drag-state', active),
@@ -101,9 +111,10 @@ const api = {
         return () => electron_1.ipcRenderer.removeListener('avatar:changed', callback);
     },
     onGreeting: (listener) => {
-        const callback = (_event, message) => listener(message);
-        electron_1.ipcRenderer.on('companion:greeting', callback);
-        return () => electron_1.ipcRenderer.removeListener('companion:greeting', callback);
+        let active = true;
+        void electron_1.ipcRenderer.invoke('companion:get-greeting').then((message) => { if (active && typeof message === 'string')
+            listener(message); }).catch(() => { });
+        return () => { active = false; };
     },
     onOpenSettings: (listener) => {
         const callback = () => listener();

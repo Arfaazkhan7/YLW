@@ -2,6 +2,9 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const electron_1 = require("electron");
 const node_fs_1 = require("node:fs");
+const node_crypto_1 = require("node:crypto");
+const node_stream_1 = require("node:stream");
+const promises_1 = require("node:stream/promises");
 const node_path_1 = require("node:path");
 const node_url_1 = require("node:url");
 const animation_registry_1 = require("./animation-registry");
@@ -9,14 +12,20 @@ const cloud_brain_1 = require("./ai/cloud-brain");
 const secret_store_1 = require("./ai/secret-store");
 const intent_router_1 = require("./local/intent-router");
 const security_engine_1 = require("./local/security-engine");
+const control_confirmation_1 = require("./local/control-confirmation");
 const filesystem_policy_1 = require("./local/filesystem-policy");
 const ipc_guard_1 = require("./local/ipc-guard");
 const local_skills_1 = require("./tasks/local-skills");
 const workflow_engine_1 = require("./tasks/workflow-engine");
+const task_planning_service_1 = require("./tasks/task-planning-service");
 const reminder_store_1 = require("./tasks/reminder-store");
+const screen_perception_1 = require("./tasks/screen-perception");
 const private_memory_1 = require("./memory/private-memory");
 const coordinate_engine_1 = require("./spatial/coordinate-engine");
 const interaction_controller_1 = require("./spatial/interaction-controller");
+const application_launcher_1 = require("./spatial/application-launcher");
+const video_target_1 = require("./spatial/video-target");
+const user_interference_1 = require("./spatial/user-interference");
 const local_recognizer_1 = require("./voice/local-recognizer");
 const uia_service_1 = require("./native/uia-service");
 const media_session_1 = require("./media/media-session");
@@ -36,6 +45,8 @@ let localRouter;
 let securityEngine;
 let filesystemPolicy;
 let workflowEngine;
+let taskPlanningService;
+let screenPerception;
 let spatial;
 let interactionController;
 let localRecognizer;
@@ -43,10 +54,14 @@ let recognitionController;
 let registeredPushToTalkShortcut;
 let uiAutomation;
 let reminders;
+let modelDownload;
 let privateMemory;
 let mediaMonitor;
 let contextMonitor;
 const pendingTaskConfirmations = new Set();
+const activeSpatialWalks = new Map();
+const pendingSpatialGestures = new Map();
+let spatialRequestSequence = 0;
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const visualTest = isDevelopment ? process.env.YLW_VISUAL_TEST : undefined;
 // The packaged companion can stay open while its development build runs.
@@ -91,6 +106,9 @@ electron_1.app.on('second-instance', () => {
     companion?.get()?.focus();
 });
 electron_1.app.whenReady().then(() => {
+    // Windows UI Automation drives the embodied target-discovery pipeline.
+    // Electron otherwise exposes only Chromium pane placeholders to UIA.
+    electron_1.app.setAccessibilitySupportEnabled(true);
     settings = new settings_1.SettingsStore();
     aiSecrets = new secret_store_1.AiSecretStore();
     aiBrain = new cloud_brain_1.CloudBrain(settings, aiSecrets);
@@ -109,11 +127,21 @@ electron_1.app.whenReady().then(() => {
         companion?.get()?.webContents.send('reminder:delivered', { title: reminder.title, missed: Boolean(reminder.missed) });
     });
     const mediaSession = new media_session_1.MediaSessionService();
-    workflowEngine = new workflow_engine_1.WorkflowEngine(securityEngine, new local_skills_1.LocalSkills(filesystemPolicy, uiAutomation, reminders, mediaSession), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent));
+    screenPerception = new screen_perception_1.ScreenPerceptionService();
+    workflowEngine = new workflow_engine_1.WorkflowEngine(securityEngine, new local_skills_1.LocalSkills(filesystemPolicy, uiAutomation, reminders, mediaSession, screenPerception), () => settings.get(), (taskEvent) => companion?.get()?.webContents.send('task:event', taskEvent), (context, signal) => taskPlanningService ? taskPlanningService.recover(context, signal) : Promise.resolve(null));
+    taskPlanningService = new task_planning_service_1.TaskPlanningService(localRouter, aiBrain, securityEngine, workflowEngine);
     mediaMonitor = new media_monitor_1.MediaMonitor(mediaSession, () => settings.get(), (event) => companion?.get()?.webContents.send('media:changed', event));
     contextMonitor = new context_monitor_1.CompanionContextMonitor(uiAutomation, () => settings.get(), (event) => companion?.get()?.webContents.send('companion:context', event));
     spatial = new coordinate_engine_1.SpatialCoordinateEngine();
-    interactionController = new interaction_controller_1.LocalInteractionController(spatial, (state) => companion?.get()?.webContents.send('spatial:state', state));
+    interactionController = new interaction_controller_1.LocalInteractionController(spatial, (state) => {
+        const owner = companion?.get();
+        if (!owner)
+            return;
+        const bounds = state.target ? spatial.toDipBounds(state.target.bounds, state.target.source) : undefined;
+        const overlay = owner.getBounds();
+        const targetPoint = bounds ? { x: bounds.x + bounds.width / 2 - overlay.x, y: bounds.y + bounds.height / 2 - overlay.y } : undefined;
+        owner.webContents.send('spatial:state', { ...state, ...(targetPoint ? { targetPoint } : {}) });
+    }, (destination, facingAngle, signal) => companion?.walkToTarget(destination, facingAngle, signal) ?? Promise.resolve(false));
     localRecognizer = new local_recognizer_1.LocalRecognizer();
     animationRegistry = (0, animation_registry_1.createAnimationRegistry)(bundledAnimationRoot());
     const observer = bundledAvatarPath();
@@ -181,9 +209,6 @@ electron_1.app.whenReady().then(() => {
             companion.hide();
         }
     });
-    window.webContents.on('did-finish-load', () => {
-        window.webContents.send('companion:greeting', "Hey! I'm YLW.");
-    });
     createTray();
     registerIpc();
     mediaMonitor.start();
@@ -247,7 +272,7 @@ function captureDevelopmentRenderer(window, url) {
         }).catch((error) => console.error('[YLW] Renderer capture failed', error));
     }, delay);
 }
-electron_1.app.on('before-quit', () => { quitting = true; contextMonitor?.dispose(); mediaMonitor?.dispose(); uiAutomation?.dispose(); reminders?.dispose(); });
+electron_1.app.on('before-quit', () => { quitting = true; modelDownload?.abort(); contextMonitor?.dispose(); mediaMonitor?.dispose(); uiAutomation?.dispose(); reminders?.dispose(); void screenPerception?.dispose(); });
 electron_1.app.on('will-quit', () => electron_1.globalShortcut.unregisterAll());
 function registerIpc() {
     electron_1.ipcMain.handle('settings:get', (event) => { assertTrustedSender(event); return settings.get(); });
@@ -283,6 +308,11 @@ function registerIpc() {
     });
     electron_1.ipcMain.handle('window:get-walk-state', () => companion.getWalkState());
     electron_1.ipcMain.handle('window:get-avatar-position', () => companion.getAvatarOverlayPosition());
+    electron_1.ipcMain.handle('companion:get-greeting', (event) => {
+        assertTrustedSender(event);
+        const current = settings.get();
+        return current.autonomousBehaviourEnabled && !current.quietMode && !current.focusModeEnabled ? startupGreeting() : null;
+    });
     electron_1.ipcMain.handle('avatar:get-url', () => (activeAvatarPath() ? 'ylw-avatar://active' : null));
     electron_1.ipcMain.handle('animations:list', () => animationRegistry.animations);
     electron_1.ipcMain.handle('ai:get-status', (event) => { assertTrustedSender(event); return aiBrain.getStatus(); });
@@ -396,7 +426,24 @@ function registerIpc() {
         const allowedOperation = operation === 'search' || operation === 'read' || operation === 'create' || operation === 'copy' || operation === 'delete' ? operation : 'read';
         return filesystemPolicy.evaluate(path, settings.get().allowedDirectories, allowedOperation);
     });
-    electron_1.ipcMain.handle('task:plan', (event, text) => { assertTrustedSender(event); return workflowEngine.plan(localRouter.route(text)); });
+    electron_1.ipcMain.handle('task:plan', async (event, text) => {
+        assertTrustedSender(event);
+        return taskPlanningService.plan(text);
+    });
+    electron_1.ipcMain.handle('task:resume', async (event, id, choiceId) => { assertTrustedSender(event); const result = await workflowEngine.resume(id, choiceId); return result; });
+    electron_1.ipcMain.handle('task:clarify', async (event, id, answer) => {
+        assertTrustedSender(event);
+        if (typeof answer !== 'string' || answer.length > 4_000)
+            throw new Error('Clarification must be a short text response.');
+        const current = workflowEngine.get(id);
+        if (!current?.originalRequest)
+            throw new Error('The original task request is unavailable.');
+        const combined = `${current.originalRequest}\nClarification: ${answer}`;
+        const proposal = await aiBrain.proposeTask(combined, securityEngine.tools.list().map(({ id: toolId, title, permission, risk }) => ({ id: toolId, title, permission, risk })));
+        if (proposal && (proposal.steps.length || proposal.clarification))
+            return workflowEngine.clarifyProposal(id, answer, proposal);
+        return workflowEngine.clarify(id, answer, localRouter.route(`${current.originalRequest} ${answer}`));
+    });
     electron_1.ipcMain.handle('task:execute', async (event, id) => {
         assertTrustedSender(event);
         if (typeof id !== 'string' || pendingTaskConfirmations.has(id))
@@ -417,11 +464,27 @@ function registerIpc() {
                     message: `Allow YLW to perform ${step.toolId}?`,
                     detail: step.toolId === 'file.delete' && typeof step.input.path === 'string'
                         ? `Move this approved item to the recycle bin?\n${step.input.path}`
-                        : step.toolId === 'browser.close-tab' && typeof step.input.titlePrefix === 'string'
-                            ? `Close the ${step.input.browser} tab beginning with "${step.input.titlePrefix}"? Unsaved page data may be lost.`
-                            : step.toolId === 'application.close' && typeof step.input.application === 'string'
-                                ? `Close the ${step.input.application} window? Unsaved work may require attention.`
-                                : `This action affects your computer. Requested tool: ${step.toolId}.`,
+                        : step.toolId === 'application.open' && typeof step.input.application === 'string'
+                            ? `Open ${step.input.application} using the dynamically discovered Windows Search or Start control.`
+                            : step.toolId === 'browser.navigate' && typeof step.input.url === 'string'
+                                ? `Enter and submit the destination in the visible ${step.input.browser === 'edge' ? 'Edge' : 'Chrome'} address bar: ${safeUrlHost(step.input.url) ?? 'validated public website'}.`
+                                : step.toolId === 'browser.youtube-search' && typeof step.input.query === 'string'
+                                    ? `Search public YouTube results for "${step.input.query.slice(0, 120)}" by entering and submitting the address in the visible browser.`
+                                    : step.toolId === 'browser.youtube-play-video' && typeof step.input.titlePrefix === 'string'
+                                        ? `Search the visible browser for a public YouTube result beginning with "${step.input.titlePrefix.slice(0, 120)}", then approach and activate the uniquely matching visible result.`
+                                        : step.toolId === 'browser.youtube-play-first'
+                                            ? 'Approach and activate the first currently visible public YouTube video result in the identified browser window.'
+                                            : step.toolId === 'browser.new-tab'
+                                                ? `Open a blank tab through the visible ${step.input.browser === 'edge' ? 'Edge' : 'Chrome'} New Tab control.`
+                                                : (step.toolId === 'browser.select-tab' || step.toolId === 'browser.close-tab') && typeof step.input.titlePrefix === 'string'
+                                                    ? `${step.toolId === 'browser.close-tab' ? 'Close' : 'Select'} the visible ${step.input.browser === 'edge' ? 'Edge' : 'Chrome'} tab beginning with "${step.input.titlePrefix.slice(0, 100)}".`
+                                                    : step.toolId === 'browser.close-tab' && typeof step.input.titlePrefix === 'string'
+                                                        ? `Close the ${step.input.browser} tab beginning with "${step.input.titlePrefix}"? Unsaved page data may be lost.`
+                                                        : step.toolId === 'application.close' && typeof step.input.application === 'string'
+                                                            ? `Close the ${step.input.application} window? Unsaved work may require attention.`
+                                                            : (0, control_confirmation_1.isAccessibleControlAction)(step.toolId)
+                                                                ? (0, control_confirmation_1.accessibleControlConfirmation)(step.toolId, step.input)
+                                                                : `This action affects your computer. Requested tool: ${step.toolId}.`,
                     buttons: ['Cancel', 'Allow once'],
                     defaultId: 0,
                     cancelId: 0,
@@ -434,6 +497,294 @@ function registerIpc() {
                 }
                 if (workflowEngine.get(id)?.status !== 'awaiting-confirmation')
                     return workflowEngine.get(id) ?? result;
+                if ((0, control_confirmation_1.isAccessibleControlAction)(step.toolId) || step.toolId === 'application.open' || step.toolId === 'browser.navigate' || step.toolId === 'browser.youtube-play-first' || step.toolId === 'browser.youtube-play-video') {
+                    const controller = new AbortController();
+                    let disposeGestureWait;
+                    let stopPointerWatch;
+                    let stopUserInputWatch;
+                    const cancelForUserInput = (message) => {
+                        if (controller.signal.aborted)
+                            return;
+                        interactionController.cancel(message);
+                        controller.abort();
+                        if (!workflowEngine.cancel(id))
+                            workflowEngine.cancelPending(id);
+                    };
+                    const startPointerWatch = () => (0, user_interference_1.watchPointerInterference)(() => electron_1.screen.getCursorScreenPoint(), (movement) => {
+                        cancelForUserInput('The pointer moved during an approved interaction; YLW stopped so the user can take control.');
+                        console.info(`[YLW] Cancelled approved desktop interaction after ${movement.toFixed(1)} DIP of user pointer movement.`);
+                    });
+                    const startUserInputWatch = async () => (0, user_interference_1.watchUserInputInterference)(async () => {
+                        const observed = await uiAutomation.request({ id: `spatial-${Date.now()}-${++spatialRequestSequence}`, operation: 'user-context' });
+                        if (!observed.Ok)
+                            throw new Error(observed.Message || 'Windows input state could not be read.');
+                        const state = asRecord(observed.Data);
+                        const tick = state?.lastInputTick ?? state?.LastInputTick;
+                        if (typeof tick !== 'number' || !Number.isSafeInteger(tick) || tick < 0)
+                            throw new Error('Windows did not return a valid last-input tick.');
+                        return tick;
+                    }, () => cancelForUserInput('Keyboard or mouse input was detected during the approved interaction. YLW stopped so the user can take control.'), { intervalMs: 250, onUnavailable: () => cancelForUserInput('Windows input monitoring became unavailable; YLW stopped the pending interaction.') });
+                    activeSpatialWalks.set(id, controller);
+                    try {
+                        stopPointerWatch = startPointerWatch();
+                        stopUserInputWatch = await startUserInputWatch();
+                        if (step.toolId === 'application.open') {
+                            const application = typeof step.input.application === 'string' ? step.input.application : '';
+                            const launcher = new application_launcher_1.EmbodiedApplicationLauncher(uiAutomation, async (interactionId, input, action, signal, mayMovePointer) => executeEmbodiedTargetAction(interactionId, input, signal, async () => {
+                                if (mayMovePointer) {
+                                    stopPointerWatch?.();
+                                    stopPointerWatch = undefined;
+                                    stopUserInputWatch?.();
+                                    stopUserInputWatch = undefined;
+                                }
+                                try {
+                                    return await action();
+                                }
+                                finally {
+                                    if (mayMovePointer && !signal.aborted) {
+                                        stopPointerWatch = startPointerWatch();
+                                        stopUserInputWatch = await startUserInputWatch();
+                                    }
+                                }
+                            }));
+                            const opened = await launcher.launch(application, `${id}:${step.id}`, controller.signal);
+                            if (!opened.ok) {
+                                interactionController.cancel(opened.message);
+                                workflowEngine.cancelPending(id);
+                                return workflowEngine.get(id) ?? result;
+                            }
+                            result = await workflowEngine.execute(id, step.id);
+                            const verified = result.steps.find((candidate) => candidate.id === step.id)?.status === 'completed';
+                            if (!verified)
+                                interactionController.cancel('Windows Search opened an application window, but the task handler could not verify the requested application.');
+                            continue;
+                        }
+                        if (step.toolId === 'browser.navigate' || step.toolId === 'browser.youtube-search') {
+                            const browser = step.input.browser === 'edge' ? 'msedge' : 'chrome';
+                            const windows = await uiAutomation.request({ id: `spatial-${Date.now()}-${++spatialRequestSequence}`, operation: 'windows', maxElements: 200 });
+                            const matching = windows.Ok && Array.isArray(windows.Data) ? windows.Data.filter(isRecord).filter((window) => String(window.process ?? window.Process ?? '').toLocaleLowerCase() === browser
+                                && (step.input.handle === undefined || Number(window.handle ?? window.Handle) === step.input.handle)) : [];
+                            const foreground = matching.filter((window) => window.foreground === true || window.Foreground === true);
+                            const selected = matching.length === 1 ? matching[0] : foreground.length === 1 ? foreground[0] : undefined;
+                            const handle = selected?.handle ?? selected?.Handle;
+                            if (typeof handle !== 'number' || !Number.isSafeInteger(handle) || handle <= 0) {
+                                interactionController.cancel('The requested browser window could not be uniquely identified for embodied navigation.');
+                                workflowEngine.cancelPending(id);
+                                return workflowEngine.get(id) ?? result;
+                            }
+                            const addressInput = { handle, target: { namePrefix: 'Address and search bar', controlType: 'edit' } };
+                            const query = typeof step.input.query === 'string' ? step.input.query.trim() : '';
+                            const destination = step.toolId === 'browser.youtube-search'
+                                ? query ? `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}` : ''
+                                : typeof step.input.url === 'string' ? step.input.url : '';
+                            if (!destination) {
+                                interactionController.cancel('The approved browser action did not contain a valid destination.');
+                                workflowEngine.cancelPending(id);
+                                return workflowEngine.get(id) ?? result;
+                            }
+                            const entered = await executeEmbodiedTargetAction(`${id}:${step.id}:address-entry`, addressInput, controller.signal, async () => {
+                                const set = await uiAutomation.request({ id: `spatial-${Date.now()}-${++spatialRequestSequence}`, operation: 'set-value', handle, target: addressInput.target, text: destination });
+                                if (!set.Ok)
+                                    return false;
+                                const observed = await uiAutomation.request({ id: `spatial-${Date.now()}-${++spatialRequestSequence}`, operation: 'read-value', handle, target: addressInput.target });
+                                const value = asRecord(observed.Data)?.value ?? asRecord(observed.Data)?.Value;
+                                return observed.Ok && typeof value === 'string' && value === destination;
+                            });
+                            const submitted = entered && await executeEmbodiedTargetAction(`${id}:${step.id}:address-submit`, addressInput, controller.signal, async () => {
+                                stopUserInputWatch?.();
+                                stopUserInputWatch = undefined;
+                                try {
+                                    return (await uiAutomation.request({ id: `spatial-${Date.now()}-${++spatialRequestSequence}`, operation: 'press-enter', handle, target: addressInput.target })).Ok;
+                                }
+                                finally {
+                                    if (!controller.signal.aborted)
+                                        stopUserInputWatch = await startUserInputWatch();
+                                }
+                            });
+                            if (!submitted) {
+                                interactionController.cancel('Browser address entry or submission did not complete after the synchronized Observer gesture.');
+                                workflowEngine.cancelPending(id);
+                                return workflowEngine.get(id) ?? result;
+                            }
+                            result = await workflowEngine.execute(id, step.id);
+                            const verified = result.steps.find((candidate) => candidate.id === step.id)?.status === 'completed';
+                            if (!verified)
+                                interactionController.cancel('The browser address/search action ran, but its visible destination and page state could not be verified.');
+                            continue;
+                        }
+                        if (step.toolId === 'browser.youtube-play-first' || step.toolId === 'browser.youtube-play-video') {
+                            const browser = step.input.browser === 'edge' ? 'msedge' : 'chrome';
+                            const windows = await uiAutomation.request({ id: `spatial-${Date.now()}-${++spatialRequestSequence}`, operation: 'windows', maxElements: 200 });
+                            const matching = windows.Ok && Array.isArray(windows.Data) ? windows.Data.filter(isRecord).filter((window) => String(window.process ?? window.Process ?? '').toLocaleLowerCase() === browser
+                                && (step.input.handle === undefined || Number(window.handle ?? window.Handle) === step.input.handle)) : [];
+                            const foreground = matching.filter((window) => window.foreground === true || window.Foreground === true);
+                            const selected = matching.length === 1 ? matching[0] : foreground.length === 1 ? foreground[0] : undefined;
+                            const handle = selected?.handle ?? selected?.Handle;
+                            if (typeof handle !== 'number' || !Number.isSafeInteger(handle) || handle <= 0) {
+                                interactionController.cancel('The requested browser window could not be uniquely identified for embodied video selection.');
+                                workflowEngine.cancelPending(id);
+                                return workflowEngine.get(id) ?? result;
+                            }
+                            // A title-specific play request first searches through the real
+                            // address bar. Each visible control gets its own Observer cycle;
+                            // the video result is discovered only after the results page is
+                            // actually visible.
+                            if (step.toolId === 'browser.youtube-play-video') {
+                                const titlePrefix = typeof step.input.titlePrefix === 'string' ? step.input.titlePrefix.trim() : '';
+                                if (!titlePrefix) {
+                                    interactionController.cancel('The approved video request did not contain a title.');
+                                    workflowEngine.cancelPending(id);
+                                    return workflowEngine.get(id) ?? result;
+                                }
+                                const addressInput = { handle, target: { namePrefix: 'Address and search bar', controlType: 'edit' } };
+                                const destination = `https://www.youtube.com/results?search_query=${encodeURIComponent(titlePrefix)}`;
+                                const entered = await executeEmbodiedTargetAction(`${id}:${step.id}:search-entry`, addressInput, controller.signal, async () => {
+                                    const set = await uiAutomation.request({ id: `spatial-${Date.now()}-${++spatialRequestSequence}`, operation: 'set-value', handle, target: addressInput.target, text: destination });
+                                    if (!set.Ok)
+                                        return false;
+                                    const observed = await uiAutomation.request({ id: `spatial-${Date.now()}-${++spatialRequestSequence}`, operation: 'read-value', handle, target: addressInput.target });
+                                    const value = asRecord(observed.Data)?.value ?? asRecord(observed.Data)?.Value;
+                                    return observed.Ok && typeof value === 'string' && value === destination;
+                                });
+                                const submitted = entered && await executeEmbodiedTargetAction(`${id}:${step.id}:search-submit`, addressInput, controller.signal, async () => {
+                                    stopUserInputWatch?.();
+                                    stopUserInputWatch = undefined;
+                                    try {
+                                        return (await uiAutomation.request({ id: `spatial-${Date.now()}-${++spatialRequestSequence}`, operation: 'press-enter', handle, target: addressInput.target })).Ok;
+                                    }
+                                    finally {
+                                        if (!controller.signal.aborted)
+                                            stopUserInputWatch = await startUserInputWatch();
+                                    }
+                                });
+                                if (!submitted) {
+                                    interactionController.cancel('YouTube search entry or submission did not complete after the synchronized Observer gesture.');
+                                    workflowEngine.cancelPending(id);
+                                    return workflowEngine.get(id) ?? result;
+                                }
+                            }
+                            let selection = { status: 'missing' };
+                            const mode = step.toolId === 'browser.youtube-play-first' ? 'first' : 'title-prefix';
+                            const prefix = step.toolId === 'browser.youtube-play-video' && typeof step.input.titlePrefix === 'string' ? step.input.titlePrefix : '';
+                            for (let attempt = 0; attempt < 32 && !controller.signal.aborted; attempt += 1) {
+                                const observed = await uiAutomation.request({ id: `spatial-${Date.now()}-${++spatialRequestSequence}`, operation: 'controls', handle, maxElements: 200 });
+                                const controls = observed.Ok && Array.isArray(observed.Data) ? observed.Data.filter(isRecord) : [];
+                                selection = (0, video_target_1.selectVideoTarget)(controls, mode, prefix);
+                                if (selection.status !== 'missing')
+                                    break;
+                                await new Promise((resolve) => setTimeout(resolve, 250));
+                            }
+                            if (selection.status !== 'selected') {
+                                // Let the skill return its normal no-result/ambiguous-result
+                                // explanation. It performs no click in either case.
+                                result = await workflowEngine.execute(id, step.id);
+                                interactionController.cancel('YouTube did not expose one visible, uniquely identified video result for the requested action.');
+                                continue;
+                            }
+                            const chosen = selection.control;
+                            const videoName = String(chosen.name ?? chosen.Name ?? '').trim();
+                            const videoTarget = { handle, target: { automationId: 'video-title', name: videoName, controlType: 'hyperlink' } };
+                            const synchronized = await executeEmbodiedTargetAction(`${id}:${step.id}:video-result`, videoTarget, controller.signal, async () => {
+                                result = await workflowEngine.execute(id, step.id);
+                                return result.steps.find((candidate) => candidate.id === step.id)?.status === 'completed';
+                            });
+                            if (!synchronized)
+                                interactionController.cancel('The YouTube result action did not complete and verify after Observer contact.');
+                            continue;
+                        }
+                        if (step.toolId === 'browser.new-tab' || step.toolId === 'browser.select-tab' || step.toolId === 'browser.close-tab') {
+                            const browser = step.input.browser === 'edge' ? 'msedge' : 'chrome';
+                            const windows = await uiAutomation.request({ id: `spatial-${Date.now()}-${++spatialRequestSequence}`, operation: 'windows', maxElements: 200 });
+                            const matching = windows.Ok && Array.isArray(windows.Data) ? windows.Data.filter(isRecord).filter((window) => String(window.process ?? window.Process ?? '').toLocaleLowerCase() === browser
+                                && (step.input.handle === undefined || Number(window.handle ?? window.Handle) === step.input.handle)) : [];
+                            const foreground = matching.filter((window) => window.foreground === true || window.Foreground === true);
+                            const selected = matching.length === 1 ? matching[0] : foreground.length === 1 ? foreground[0] : undefined;
+                            const handle = selected?.handle ?? selected?.Handle;
+                            if (typeof handle !== 'number' || !Number.isSafeInteger(handle) || handle <= 0) {
+                                interactionController.cancel('The requested browser window could not be uniquely identified for embodied tab interaction.');
+                                workflowEngine.cancelPending(id);
+                                return workflowEngine.get(id) ?? result;
+                            }
+                            const titlePrefix = typeof step.input.titlePrefix === 'string' ? step.input.titlePrefix.trim() : '';
+                            if (step.toolId !== 'browser.new-tab' && !titlePrefix) {
+                                result = await workflowEngine.execute(id, step.id);
+                                interactionController.cancel('A tab title prefix is required to identify one browser tab.');
+                                continue;
+                            }
+                            const tabInput = {
+                                handle,
+                                target: step.toolId === 'browser.new-tab'
+                                    ? { namePrefix: 'New Tab', controlType: 'button' }
+                                    : { namePrefix: titlePrefix, controlType: 'tabitem' },
+                            };
+                            const synchronized = await executeEmbodiedTargetAction(`${id}:${step.id}:browser-tab`, tabInput, controller.signal, async () => {
+                                result = await workflowEngine.execute(id, step.id);
+                                return result.steps.find((candidate) => candidate.id === step.id)?.status === 'completed';
+                            });
+                            if (!synchronized)
+                                interactionController.cancel('The browser tab action did not complete and verify after Observer contact.');
+                            continue;
+                        }
+                        let target = await resolveSpatialControlTarget(step.input);
+                        if (!target) {
+                            interactionController.cancel('The approved UI control could not be uniquely located or was not visible and enabled.');
+                            workflowEngine.cancelPending(id);
+                            return workflowEngine.get(id) ?? result;
+                        }
+                        const interactionId = `${id}:${step.id}`;
+                        const stableApproach = await interactionController.approachStableTarget(interactionId, () => companion.getAvatarScreenPosition(), target, controller.signal, async () => {
+                            const gestureWait = registerSpatialGestureWait(interactionId, controller.signal);
+                            disposeGestureWait = gestureWait.dispose;
+                            const finished = await gestureWait.wait();
+                            gestureWait.dispose();
+                            disposeGestureWait = undefined;
+                            return finished;
+                        }, () => resolveSpatialControlTarget(step.input), 1, (0, coordinate_engine_1.approachSpacingForAvatarScale)(settings.get().avatarScale));
+                        if (!stableApproach.ok || !stableApproach.target) {
+                            interactionController.cancel(stableApproach.state.message);
+                            workflowEngine.cancelPending(id);
+                            return workflowEngine.get(id) ?? result;
+                        }
+                        interactionController.actionRequested();
+                        // Native mouse clicks and drag/drop deliberately move the cursor
+                        // themselves. Stop sampling immediately before those operations
+                        // so YLW does not mistake its own SendInput/SetCursorPos for user
+                        // takeover. Pointer movement remains guarded through approach and
+                        // fingertip contact, where no YLW-generated cursor motion occurs.
+                        if (step.toolId === 'automation.invoke' || step.toolId === 'automation.click' || step.toolId === 'automation.drag-drop' || step.toolId === 'automation.move-pointer') {
+                            stopPointerWatch?.();
+                            stopPointerWatch = undefined;
+                        }
+                        const suspendsInputWatch = step.toolId === 'automation.invoke' || step.toolId === 'automation.click' || step.toolId === 'automation.drag-drop' || step.toolId === 'automation.key-chord' || step.toolId === 'automation.move-pointer';
+                        if (suspendsInputWatch) {
+                            stopUserInputWatch?.();
+                            stopUserInputWatch = undefined;
+                        }
+                        result = await workflowEngine.execute(id, step.id);
+                        if (suspendsInputWatch && !controller.signal.aborted)
+                            stopUserInputWatch = await startUserInputWatch();
+                        const verified = result.steps.find((candidate) => candidate.id === step.id)?.status === 'completed';
+                        if (verified) {
+                            interactionController.verify();
+                            interactionController.complete('The approved accessible control action completed and its local result was verified.');
+                        }
+                        else
+                            interactionController.cancel('The accessible control action did not complete successfully.');
+                    }
+                    catch (error) {
+                        interactionController.cancel(error instanceof Error ? error.message : 'Target approach failed.');
+                        workflowEngine.cancelPending(id);
+                        return workflowEngine.get(id) ?? result;
+                    }
+                    finally {
+                        disposeGestureWait?.();
+                        stopPointerWatch?.();
+                        stopUserInputWatch?.();
+                        if (activeSpatialWalks.get(id) === controller)
+                            activeSpatialWalks.delete(id);
+                    }
+                    continue;
+                }
                 result = await workflowEngine.execute(id, step.id);
             }
             return result;
@@ -443,15 +794,94 @@ function registerIpc() {
         }
     });
     electron_1.ipcMain.on('task:cancel', (event, id) => { if (isTrustedSender(event)) {
+        if (typeof id === 'string')
+            activeSpatialWalks.get(id)?.abort();
         if (!workflowEngine.cancel(id))
             workflowEngine.cancelPending(id);
     } });
+    electron_1.ipcMain.on('spatial:gesture-complete', (event, id, reached) => {
+        if (!isTrustedSender(event) || typeof id !== 'string' || id.length > 160 || typeof reached !== 'boolean')
+            return;
+        const complete = pendingSpatialGestures.get(id);
+        if (!complete)
+            return;
+        // Consume the action-ID acknowledgement before resolving its waiter. A
+        // duplicate renderer event can never release a later stage of the task.
+        pendingSpatialGestures.delete(id);
+        complete(reached);
+    });
     electron_1.ipcMain.handle('task:get', (event, id) => { assertTrustedSender(event); return workflowEngine.get(id) ?? null; });
     electron_1.ipcMain.handle('voice:recognizer-status', (event) => { assertTrustedSender(event); return localRecognizer.status(settings.get()); });
     electron_1.ipcMain.handle('voice:choose-whisper-executable', async (event) => { assertTrustedSender(event); const options = { title: 'Select whisper.cpp executable', properties: ['openFile'], filters: [{ name: 'Executable', extensions: ['exe'] }] }; const owner = companion.get(); const result = owner ? await electron_1.dialog.showOpenDialog(owner, options) : await electron_1.dialog.showOpenDialog(options); return result.canceled ? null : result.filePaths[0] ?? null; });
     electron_1.ipcMain.handle('voice:choose-whisper-model', async (event) => { assertTrustedSender(event); const options = { title: 'Select local Whisper model', properties: ['openFile'], filters: [{ name: 'Whisper model', extensions: ['bin', 'gguf'] }] }; const owner = companion.get(); const result = owner ? await electron_1.dialog.showOpenDialog(owner, options) : await electron_1.dialog.showOpenDialog(options); return result.canceled ? null : result.filePaths[0] ?? null; });
-    electron_1.ipcMain.handle('voice:transcribe', async (event, wavBase64) => { assertTrustedSender(event); recognitionController?.abort(); recognitionController = new AbortController(); try {
-        return await localRecognizer.transcribe(wavBase64, settings.get(), recognitionController.signal);
+    electron_1.ipcMain.handle('voice:open-release-page', (event) => { assertTrustedSender(event); return electron_1.shell.openExternal('https://github.com/ggml-org/whisper.cpp/releases/tag/b5907'); });
+    electron_1.ipcMain.handle('voice:download-model', async (event) => {
+        assertTrustedSender(event);
+        if (modelDownload)
+            throw new Error('An offline voice model download is already running.');
+        const owner = companion.get();
+        const options = { type: 'question', title: 'Download offline speech model?', message: 'Download the multilingual Whisper small model for local English and Tamil transcription?', detail: 'Source: Hugging Face, ggerganov/whisper.cpp. Size: 465 MiB. License: MIT (OpenAI Whisper). The model stays on this PC. This does not download or install an executable.', buttons: ['Download 465 MiB', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true };
+        const approval = owner ? await electron_1.dialog.showMessageBox(owner, options) : await electron_1.dialog.showMessageBox(options);
+        if (approval.response !== 0)
+            return { ok: false, cancelled: true };
+        const controller = new AbortController();
+        modelDownload = controller;
+        const directory = (0, node_path_1.join)(electron_1.app.getPath('userData'), 'models');
+        const destination = (0, node_path_1.join)(directory, 'ggml-small.bin');
+        const temporary = `${destination}.${Date.now()}.download`;
+        const expectedBytes = 487_601_967;
+        const expectedHash = '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b';
+        try {
+            (0, node_fs_1.mkdirSync)(directory, { recursive: true });
+            const response = await fetch('https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin?download=true', { signal: controller.signal, redirect: 'follow' });
+            if (!response.ok || !response.body)
+                throw new Error(`Model download failed (HTTP ${response.status}).`);
+            const headerSize = Number(response.headers.get('content-length'));
+            if (Number.isFinite(headerSize) && headerSize !== expectedBytes)
+                throw new Error('The model host returned an unexpected file size.');
+            const hash = (0, node_crypto_1.createHash)('sha256');
+            let received = 0;
+            let lastProgressAt = 0;
+            let lastProgressBytes = 0;
+            const progress = new node_stream_1.Transform({ transform(chunk, _encoding, callback) {
+                    received += chunk.length;
+                    hash.update(chunk);
+                    if (received > expectedBytes) {
+                        controller.abort();
+                        callback(new Error('Model download exceeded its verified size.'));
+                        return;
+                    }
+                    if (event.sender.isDestroyed()) {
+                        controller.abort();
+                        callback(new Error('Download window closed.'));
+                        return;
+                    }
+                    if (received - lastProgressBytes >= 1_048_576 || Date.now() - lastProgressAt >= 250) {
+                        lastProgressAt = Date.now();
+                        lastProgressBytes = received;
+                        event.sender.send('voice:model-download-progress', { received, total: expectedBytes });
+                    }
+                    callback(null, chunk);
+                } });
+            await (0, promises_1.pipeline)(node_stream_1.Readable.fromWeb(response.body), progress, (0, node_fs_1.createWriteStream)(temporary, { flags: 'wx' }), { signal: controller.signal });
+            if (!event.sender.isDestroyed())
+                event.sender.send('voice:model-download-progress', { received, total: expectedBytes });
+            if (received !== expectedBytes || hash.digest('hex') !== expectedHash)
+                throw new Error('Downloaded model failed its size or SHA-256 check.');
+            (0, node_fs_1.renameSync)(temporary, destination);
+            updateSettings({ whisperModelPath: destination });
+            return { ok: true, path: destination, bytes: received };
+        }
+        finally {
+            modelDownload = undefined;
+            if ((0, node_fs_1.existsSync)(temporary))
+                (0, node_fs_1.unlinkSync)(temporary);
+        }
+    });
+    electron_1.ipcMain.on('voice:cancel-model-download', (event) => { if (isTrustedSender(event))
+        modelDownload?.abort(); });
+    electron_1.ipcMain.handle('voice:transcribe', async (event, wavBase64, language) => { assertTrustedSender(event); recognitionController?.abort(); recognitionController = new AbortController(); const selectedLanguage = language === 'en' || language === 'ta' ? language : 'auto'; try {
+        return await localRecognizer.transcribe(wavBase64, settings.get(), recognitionController.signal, selectedLanguage);
     }
     finally {
         recognitionController = undefined;
@@ -578,12 +1008,12 @@ function assertTrustedSender(event) {
 function localIntentResponse(id, intent) {
     const safeId = typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id) ? id : 'local-task';
     if (intent.kind === 'browser-operation')
-        return { id: safeId, reply: 'I recognized a browser task. Local execution is not available yet, so nothing was opened.', emotion: 'curious', intent: 'browser-task', toolRequest: { kind: 'browser-task', summary: 'Local browser task recognized.', executable: false } };
+        return { id: safeId, reply: 'This browser request needs YLWâ€™s local task workflow. No browser action was taken.', emotion: 'curious', intent: 'browser-task' };
     if (intent.kind === 'reminder')
-        return { id: safeId, reply: 'I recognized a reminder request. The Local Task Engine is not enabled yet, so no reminder was created.', emotion: 'curious', intent: 'reminder', toolRequest: { kind: 'reminder', summary: 'Reminder request recognized.', executable: false } };
+        return { id: safeId, reply: 'This reminder request needs YLWâ€™s local task workflow. No reminder was changed.', emotion: 'curious', intent: 'reminder' };
     if (intent.kind === 'ambiguous-task')
-        return { id: safeId, reply: intent.clarification ?? 'Please clarify the local task. I will not send it to a cloud provider.', emotion: 'curious', intent: 'unsupported' };
-    return { id: safeId, reply: 'I recognized a local task. It stays on this device and was not sent to cloud AI. Phase 2 only plans and validates tasks; nothing was executed.', emotion: 'curious', intent: 'desktop-task', toolRequest: { kind: 'desktop-task', summary: 'Local task recognized.', executable: false } };
+        return { id: safeId, reply: intent.clarification ?? 'Please clarify the local task. It was not sent to a cloud provider.', emotion: 'curious', intent: 'unsupported' };
+    return { id: safeId, reply: 'This request needs YLWâ€™s local task workflow. No desktop action was taken.', emotion: 'curious', intent: 'desktop-task' };
 }
 function activeAvatarPath() {
     const selected = settings.get();
@@ -602,6 +1032,25 @@ function bundledAnimationRoot() {
     return electron_1.app.isPackaged
         ? (0, node_path_1.join)(process.resourcesPath, 'assets', 'animations')
         : (0, node_path_1.join)(electron_1.app.getAppPath(), 'assets', 'animations');
+}
+function startupGreeting(date = new Date()) {
+    const hour = date.getHours();
+    if (hour >= 5 && hour < 12)
+        return 'Good morning! Iâ€™m YLW, ready when you are.';
+    if (hour >= 12 && hour < 17)
+        return 'Good afternoon! Iâ€™m YLW, ready when you are.';
+    if (hour >= 17 && hour < 22)
+        return 'Good evening! Iâ€™m YLW, ready when you are.';
+    return "Hey! I'm YLW. I'm here if you need me.";
+}
+function safeUrlHost(value) {
+    try {
+        const url = new URL(value);
+        return ['http:', 'https:'].includes(url.protocol) ? url.hostname : undefined;
+    }
+    catch {
+        return undefined;
+    }
 }
 function updateSettings(patch) {
     const next = settings.update(patch);
@@ -632,6 +1081,160 @@ function updateSettings(patch) {
     rebuildTrayMenu();
     companion.get()?.webContents.send('settings:changed');
     return next;
+}
+async function resolveSpatialControlTarget(input) {
+    const requestId = () => `spatial-${Date.now()}-${++spatialRequestSequence}`;
+    const verification = asRecord(input.verification);
+    const expectedWindow = asRecord(verification?.target);
+    let handle = typeof input.handle === 'number' && Number.isSafeInteger(input.handle) && input.handle > 0 ? input.handle : undefined;
+    if (!handle) {
+        const windows = await uiAutomation.request({ id: requestId(), operation: 'windows', maxElements: 200 });
+        if (!windows.Ok || !Array.isArray(windows.Data))
+            return undefined;
+        const available = windows.Data.filter(isRecord);
+        const title = typeof expectedWindow?.name === 'string' ? expectedWindow.name.trim().toLocaleLowerCase() : '';
+        const application = typeof input.application === 'string' ? input.application.trim().toLocaleLowerCase() : '';
+        const matching = title
+            ? available.filter((item) => String(item.title ?? item.Title ?? '').trim().toLocaleLowerCase() === title)
+            : application
+                ? available.filter((item) => `${String(item.title ?? item.Title ?? '')} ${String(item.process ?? item.Process ?? '')}`.toLocaleLowerCase().includes(application))
+                : [];
+        const foreground = available.filter((item) => item.foreground === true || item.Foreground === true);
+        const matchingForeground = matching.filter((item) => item.foreground === true || item.Foreground === true);
+        const selected = matching.length === 1 ? matching[0]
+            : matchingForeground.length === 1 ? matchingForeground[0]
+                : title || application ? undefined
+                    : foreground.length === 1 ? foreground[0] : undefined;
+        const resolvedHandle = selected?.handle ?? selected?.Handle;
+        if (typeof resolvedHandle !== 'number' || !Number.isSafeInteger(resolvedHandle) || resolvedHandle <= 0)
+            return undefined;
+        handle = resolvedHandle;
+    }
+    const selector = asRecord(input.target);
+    if (!selector)
+        return undefined;
+    const controls = await uiAutomation.request({ id: requestId(), operation: 'controls', handle, maxElements: 200 });
+    if (!controls.Ok || !Array.isArray(controls.Data))
+        return undefined;
+    const matches = controls.Data.filter(isRecord).filter((item) => {
+        const automationId = String(item.automationId ?? item.AutomationId ?? '');
+        const name = String(item.name ?? item.Name ?? '');
+        const controlType = String(item.controlType ?? item.ControlType ?? '').split('.').pop()?.toLocaleLowerCase() ?? '';
+        const targetId = selector.automationId;
+        const targetName = selector.name;
+        const targetPrefix = selector.namePrefix;
+        const targetType = typeof selector.controlType === 'string' ? selector.controlType.toLocaleLowerCase() : '';
+        return (targetId === undefined || automationId === targetId)
+            && (targetName === undefined || name === targetName)
+            && (targetPrefix === undefined || name.toLocaleLowerCase().startsWith(String(targetPrefix).toLocaleLowerCase()))
+            && (!targetType || controlType === targetType)
+            && (item.visible ?? item.Visible) === true
+            && (item.enabled ?? item.Enabled) === true;
+    });
+    const selected = matches.length === 1
+        ? matches[0]
+        : selector.controlType === 'window' && matches.length > 1
+            ? [...matches].sort((left, right) => {
+                const leftBounds = asRecord(left.bounds ?? left.Bounds);
+                const rightBounds = asRecord(right.bounds ?? right.Bounds);
+                const leftArea = Number(leftBounds?.width ?? leftBounds?.Width ?? 0) * Number(leftBounds?.height ?? leftBounds?.Height ?? 0);
+                const rightArea = Number(rightBounds?.width ?? rightBounds?.Width ?? 0) * Number(rightBounds?.height ?? rightBounds?.Height ?? 0);
+                return rightArea - leftArea;
+            })[0]
+            : undefined;
+    if (!selected)
+        return undefined;
+    const rawBounds = asRecord(selected.bounds ?? selected.Bounds);
+    if (!rawBounds)
+        return undefined;
+    const x = rawBounds.x ?? rawBounds.X;
+    const y = rawBounds.y ?? rawBounds.Y;
+    const width = rawBounds.width ?? rawBounds.Width;
+    const height = rawBounds.height ?? rawBounds.Height;
+    if (![x, y, width, height].every((value) => typeof value === 'number' && Number.isFinite(value)) || width <= 0 || height <= 0)
+        return undefined;
+    const name = String(selected.name ?? selected.Name ?? '').trim();
+    const automationId = String(selected.automationId ?? selected.AutomationId ?? '').trim();
+    const controlType = String(selected.controlType ?? selected.ControlType ?? '').trim();
+    return {
+        id: `${handle}:${automationId || controlType}:${name}`,
+        label: name || automationId || controlType || 'accessible control',
+        bounds: { x: x, y: y, width: width, height: height },
+        source: 'uia',
+        revision: Date.now(),
+    };
+}
+async function executeEmbodiedTargetAction(actionId, input, signal, action) {
+    const target = await resolveSpatialControlTarget(input);
+    if (!target || signal.aborted)
+        return false;
+    const gestureWait = registerSpatialGestureWait(actionId, signal);
+    try {
+        const approached = await interactionController.approachStableTarget(actionId, () => companion.getAvatarScreenPosition(), target, signal, gestureWait.wait, () => resolveSpatialControlTarget(input), 1, (0, coordinate_engine_1.approachSpacingForAvatarScale)(settings.get().avatarScale));
+        if (!approached.ok || !approached.target || signal.aborted) {
+            interactionController.cancel(approached.state.message);
+            return false;
+        }
+        interactionController.actionRequested();
+        const executed = await action();
+        if (executed && !signal.aborted) {
+            interactionController.verify();
+            interactionController.complete('The synchronized accessible-control interaction was locally verified.');
+            return true;
+        }
+        interactionController.cancel(signal.aborted ? 'Interaction cancelled by the user.' : 'The synchronized accessible-control interaction could not be verified.');
+        return false;
+    }
+    finally {
+        gestureWait.dispose();
+    }
+}
+function registerSpatialGestureWait(actionId, signal) {
+    let completed;
+    let currentWaiter;
+    const complete = (reached) => {
+        if (completed !== undefined || signal.aborted)
+            return;
+        completed = reached;
+        currentWaiter?.(reached);
+    };
+    pendingSpatialGestures.set(actionId, complete);
+    const wait = () => new Promise((resolve) => {
+        if (completed !== undefined) {
+            resolve(completed);
+            return;
+        }
+        if (signal.aborted) {
+            resolve(false);
+            return;
+        }
+        let settled = false;
+        const finish = (finished) => {
+            if (settled)
+                return;
+            settled = true;
+            clearTimeout(timer);
+            signal.removeEventListener('abort', cancel);
+            currentWaiter = undefined;
+            resolve(finished);
+        };
+        const cancel = () => finish(false);
+        const timer = setTimeout(() => finish(false), 12_000);
+        currentWaiter = finish;
+        signal.addEventListener('abort', cancel, { once: true });
+    });
+    const dispose = () => {
+        if (pendingSpatialGestures.get(actionId) === complete)
+            pendingSpatialGestures.delete(actionId);
+        currentWaiter?.(false);
+    };
+    return { wait, dispose };
+}
+function asRecord(value) {
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
+}
+function isRecord(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 function registerPushToTalkShortcut() {
     if (registeredPushToTalkShortcut)
@@ -736,14 +1339,14 @@ function rebuildTrayMenu() {
         },
         { label: 'Animation test panel', click: () => openAnimationPanel() },
         { type: 'separator' },
-        { label: 'Import custom VRM…', click: () => void importAvatar() },
+        { label: 'Import custom VRMâ€¦', click: () => void importAvatar() },
         { label: 'Use bundled Observer', click: () => { updateSettings({ avatarKind: 'observer', avatarPath: undefined }); companion.get()?.webContents.send('avatar:changed'); } },
         { label: 'Reset position', click: () => companion.resetPosition() },
         {
             label: 'Start with Windows', type: 'checkbox', checked: current.startWithWindows,
             click: () => updateSettings({ startWithWindows: !settings.get().startWithWindows }),
         },
-        { label: 'Application settings…', click: () => openSettings() },
+        { label: 'Application settingsâ€¦', click: () => openSettings() },
         { type: 'separator' },
         { label: 'Exit YLW', click: () => electron_1.app.quit() },
     ]));
@@ -755,9 +1358,9 @@ function showContextMenu() {
         { label: 'Make smaller', click: () => updateSettings({ avatarScale: current.avatarScale - 0.1 }) },
         { label: 'Make larger', click: () => updateSettings({ avatarScale: current.avatarScale + 0.1 }) },
         { type: 'separator' },
-        { label: 'Import VRM…', click: () => void importAvatar() },
+        { label: 'Import VRMâ€¦', click: () => void importAvatar() },
         { label: 'Reset position', click: () => companion.resetPosition() },
-        { label: 'Settings…', click: () => openSettings() },
+        { label: 'Settingsâ€¦', click: () => openSettings() },
         { type: 'separator' },
         { label: 'Hide YLW', click: () => companion.hide() },
     ]);

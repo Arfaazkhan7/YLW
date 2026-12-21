@@ -90,9 +90,23 @@ const defaults: AppSettings = {
   quietMode: false,
   humourFrequency: 'normal',
   pushToTalkShortcut: 'CommandOrControl+Shift+Space',
+  whisperExecutablePath: findVoiceExecutable(),
+  whisperModelPath: findVoiceModel(),
   avatarScale: 1,
   startWithWindows: false,
 };
+
+function findVoiceExecutable(): string | undefined {
+  const root = process.env.LOCALAPPDATA;
+  if (!root) return undefined;
+  const candidates = [join(root, 'YLW', 'voice', 'Release', 'whisper-cli.exe'), join(root, 'YLW', 'voice', 'whisper-cli.exe')];
+  return candidates.find((path) => existsSync(path));
+}
+
+function findVoiceModel(): string | undefined {
+  const path = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'YLW', 'voice', 'ggml-base.bin') : '';
+  return path && existsSync(path) ? path : undefined;
+}
 
 /** Deliberately tiny JSON store: no cloud sync and no third-party telemetry. */
 export class SettingsStore {
@@ -230,8 +244,8 @@ export class SettingsStore {
       quietMode: Boolean(value.quietMode),
       humourFrequency: value.humourFrequency === 'low' || value.humourFrequency === 'high' ? value.humourFrequency : 'normal',
       pushToTalkShortcut: sanitiseShortcut(value.pushToTalkShortcut),
-      whisperExecutablePath: sanitiseLocalPath(value.whisperExecutablePath, '.exe'),
-      whisperModelPath: sanitiseLocalPath(value.whisperModelPath, '.bin', '.gguf'),
+      whisperExecutablePath: sanitiseLocalPath(value.whisperExecutablePath, '.exe') ?? defaults.whisperExecutablePath,
+      whisperModelPath: sanitiseLocalPath(value.whisperModelPath, '.bin', '.gguf') ?? defaults.whisperModelPath,
       avatarScale: clamp(Number(value.avatarScale) || 1, 0.7, 1.35),
       startWithWindows: Boolean(value.startWithWindows),
       lastBounds: value.lastBounds && isValidBounds(value.lastBounds) ? value.lastBounds : undefined,

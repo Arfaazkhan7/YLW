@@ -4,12 +4,16 @@ export class PushToTalkRecorder {
   private context?: AudioContext;
   private processor?: ScriptProcessorNode;
   private chunks: Float32Array[] = [];
-  async start(): Promise<void> {
+  async start(deviceId?: string, onLevel?: (level: number) => void): Promise<void> {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('This Windows device/browser does not expose microphone capture.');
-    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }, video: false });
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, ...(deviceId ? { deviceId: { exact: deviceId } } : {}) }, video: false });
     this.context = new AudioContext(); const source = this.context.createMediaStreamSource(this.stream);
     this.processor = this.context.createScriptProcessor(4096, 1, 1); this.chunks = [];
-    this.processor.onaudioprocess = (event) => this.chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+    this.processor.onaudioprocess = (event) => {
+      const samples = new Float32Array(event.inputBuffer.getChannelData(0));
+      this.chunks.push(samples);
+      if (onLevel) { let energy = 0; for (const sample of samples) energy += sample * sample; onLevel(Math.min(1, Math.sqrt(energy / samples.length) * 8)); }
+    };
     source.connect(this.processor); this.processor.connect(this.context.destination);
   }
   async stop(): Promise<string> {

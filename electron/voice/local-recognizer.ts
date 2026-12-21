@@ -14,17 +14,17 @@ export class LocalRecognizer {
     const modelConfigured = Boolean(settings.whisperModelPath && existsSync(settings.whisperModelPath));
     return { available: executableConfigured && modelConfigured, executableConfigured, modelConfigured, message: executableConfigured && modelConfigured ? 'Local whisper.cpp is ready.' : 'Choose a local whisper.cpp executable and model to enable push-to-talk.' };
   }
-  async transcribe(wavBase64: unknown, settings: AppSettings, signal: AbortSignal): Promise<{ text: string; language: string }> {
+  async transcribe(wavBase64: unknown, settings: AppSettings, signal: AbortSignal, language: 'auto' | 'en' | 'ta' = 'auto'): Promise<{ text: string; language: string }> {
     const status = this.status(settings);
     if (!status.available || !settings.whisperExecutablePath || !settings.whisperModelPath) throw new Error(status.message);
     if (typeof wavBase64 !== 'string' || wavBase64.length < 100 || wavBase64.length > 32 * 1024 * 1024) throw new Error('Recording data is invalid or exceeds the local 24 MB limit.');
     const directory = mkdtempSync(join(tmpdir(), 'ylw-whisper-')); const wav = join(directory, 'speech.wav'); const output = join(directory, 'speech');
     try {
       writeFileSync(wav, Buffer.from(wavBase64, 'base64'));
-      await run(settings.whisperExecutablePath, ['-m', settings.whisperModelPath, '-f', wav, '-otxt', '-of', output, '-l', 'auto'], signal);
+      await run(settings.whisperExecutablePath, ['-m', settings.whisperModelPath, '-f', wav, '-otxt', '-of', output, '-l', language], signal);
       const transcript = readFileSync(`${output}.txt`, 'utf8').replace(/[\r\n]+/g, ' ').trim();
       if (!transcript) throw new Error('The local recognizer returned no speech.');
-      return { text: transcript.slice(0, 4_000), language: 'auto' };
+      return { text: transcript.slice(0, 4_000), language };
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }
 }

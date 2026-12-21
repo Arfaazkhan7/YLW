@@ -22,25 +22,27 @@ app.whenReady().then(async () => {
   const server = http.createServer((request, response) => {
     if (request.url?.startsWith('/destination')) destinationRequests += 1;
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    response.end('<!doctype html><title>YLW Browser Smoke Destination</title><p>Local navigation test</p>');
+    const title = request.url?.startsWith('/destination') ? 'YLW Browser Smoke Destination' : 'YLW Browser Smoke Start';
+    response.end(`<!doctype html><title>${title}</title><p>Local navigation test</p>`);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const destinationUrl = `http://127.0.0.1:${server.address().port}/destination`;
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const destinationUrl = `${origin}/destination`;
   const profile = path.resolve(fs.mkdtempSync(path.join(os.tmpdir(), 'ylw-browser-tabs-')));
   if (!profile.startsWith(path.resolve(os.tmpdir()) + path.sep)) throw new Error('Unsafe browser test profile path.');
-  const browser = spawn(executable, [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--new-window', 'http://127.0.0.1:5173/'], { windowsHide: false, stdio: 'ignore' });
+  const browser = spawn(executable, [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--new-window', `${origin}/start`], { windowsHide: false, stdio: 'ignore' });
   try {
     let window;
     for (let attempt = 0; attempt < 30; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 250));
       const result = await automation.request({ id: `browser-${++sequence}`, operation: 'windows', maxElements: 200 });
-      window = result.Data?.find((entry) => entry.processId === browser.pid && entry.process === processName && entry.title.includes('YLW'));
+      window = result.Data?.find((entry) => entry.process === processName && entry.title.includes('YLW Browser Smoke Start'));
       if (window) break;
     }
-    assert.ok(window, `The isolated ${browserId} window did not show the local YLW page.`);
+    assert.ok(window, `The isolated ${browserId} window did not show the local destination page. Visible browser windows: ${JSON.stringify((await automation.request({ id: `browser-${++sequence}`, operation: 'windows', maxElements: 200 })).Data?.filter((entry) => entry.process === processName).map((entry) => ({ title: entry.title, pid: entry.processId })))}`);
     const address = await automation.request({ id: `browser-${++sequence}`, operation: 'read-value', handle: window.handle, target: { namePrefix: 'Address and search bar', controlType: 'edit' } });
     assert.equal(address.Ok, true, JSON.stringify({ message: address.Message, diagnostics: address.Data }));
-    assert.match(address.Data.value, /^127\.0\.0\.1:5173\/?|^http:\/\/127\.0\.0\.1:5173\//);
+    assert.match(address.Data.value, new RegExp(`^(?:https?:\\/\\/)?127\\.0\\.0\\.1:${server.address().port}\\/start`));
     const skill = new LocalSkills(new RestrictedFilesystemPolicy(), automation);
     const signal = new AbortController().signal;
     const run = (id, values = {}) => skill.execute(id, { browser: browserId, handle: window.handle, ...values }, {}, signal);

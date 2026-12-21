@@ -3,6 +3,7 @@ import type { UiAutomationService } from '../native/uia-service';
 
 export type CompanionContextEvent =
   | { kind: 'active-application'; application: string }
+  | { kind: 'welcome-back' }
   | { kind: 'break-suggestion'; activeMinutes: number };
 
 const KNOWN_APPLICATIONS = new Map<string, string>([
@@ -20,6 +21,7 @@ export class CompanionContextMonitor {
   private lastApplication = '';
   private lastCommentAt = 0;
   private lastBreakAt = 0;
+  private wasInactive = false;
 
   constructor(
     private readonly automation: UiAutomationService,
@@ -45,6 +47,7 @@ export class CompanionContextMonitor {
       this.lastSampleAt = 0;
       this.activeSeconds = 0;
       this.lastApplication = '';
+      this.wasInactive = false;
       this.schedule(30_000);
       return;
     }
@@ -69,6 +72,7 @@ export class CompanionContextMonitor {
       this.lastSampleAt = 0;
       this.activeSeconds = 0;
       this.lastApplication = '';
+      this.wasInactive = false;
       return;
     }
     const appKey = process.toLowerCase();
@@ -77,6 +81,10 @@ export class CompanionContextMonitor {
     const elapsed = this.lastSampleAt ? Math.min(40, Math.max(0, (now - this.lastSampleAt) / 1000)) : 0;
     this.lastSampleAt = now;
     if (activelyUsingPc) {
+      if (this.wasInactive) {
+        if (settings.autonomousBehaviourEnabled && !settings.quietMode && !settings.focusModeEnabled) this.emit({ kind: 'welcome-back' });
+        this.wasInactive = false;
+      }
       this.activeSeconds += elapsed;
       if (application && appKey !== this.lastApplication) {
         const cooldown = settings.interactionFrequency === 'high' ? 15 : settings.interactionFrequency === 'normal' ? 30 : 60;
@@ -96,6 +104,7 @@ export class CompanionContextMonitor {
     } else if (idleSeconds >= 120) {
       this.activeSeconds = Math.max(0, this.activeSeconds - elapsed);
       this.lastApplication = '';
+      this.wasInactive = true;
     }
   }
 }

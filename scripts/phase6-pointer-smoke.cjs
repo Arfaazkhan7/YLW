@@ -1,0 +1,62 @@
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { app, BrowserWindow } = require('electron');
+const { UiAutomationService } = require('../dist-electron/native/uia-service.js');
+const { LocalSkills } = require('../dist-electron/tasks/local-skills.js');
+const { SecurityEngine } = require('../dist-electron/local/security-engine.js');
+const { RestrictedFilesystemPolicy } = require('../dist-electron/local/filesystem-policy.js');
+const { WorkflowEngine } = require('../dist-electron/tasks/workflow-engine.js');
+
+app.whenReady().then(async () => {
+  let window;
+  const automation = new UiAutomationService(path.resolve(__dirname, '..', 'native', 'YlwUiAutomation', 'publish', 'YlwUiAutomation.exe'));
+  try {
+    app.setAccessibilitySupportEnabled(true);
+    window = new BrowserWindow({ width: 720, height: 620, show: true, alwaysOnTop: true, autoHideMenuBar: true, title: 'YLW Pointer Acceptance', webPreferences: { contextIsolation: true, nodeIntegration: false } });
+    await window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><meta charset="utf-8"><style>body{font:30px Arial;padding:45px}button,li,input{font-size:30px;margin:18px;padding:18px}ul{display:flex;gap:60px}#drop{width:280px;height:150px;background:#e7f1ff}</style><button id="clicker" aria-label="Click target">START</button><input id="keyboard" aria-label="Keyboard target" value="KEYBOARD"><p id="result">Idle</p><ul><li id="drag" draggable="true">Drag source</li><li id="drop">Drop target</li></ul><script>const button=document.querySelector('#clicker');button.onclick=()=>{button.textContent='DONE';button.setAttribute('aria-label','DONE');document.querySelector('#result').textContent='Click verified'};const keyboard=document.querySelector('#keyboard');keyboard.onkeydown=e=>{if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();keyboard.setAttribute('aria-label','Keyboard done')}};const drag=document.querySelector('#drag');const drop=document.querySelector('#drop');drag.ondragstart=e=>e.dataTransfer.setData('text/plain','Dragged item');drop.ondragover=e=>e.preventDefault();drop.ondrop=e=>{e.preventDefault();drop.textContent='Dropped item: Dragged item';drag.remove()};</script>`));
+    app.focus({ steal: true }); window.show(); window.focus(); window.moveTop();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const handleBuffer = window.getNativeWindowHandle();
+    const handle = Number(handleBuffer.readBigUInt64LE());
+    const inspected = await automation.request({ id: 'ylw-pointer-controls', operation: 'controls', handle, maxElements: 150 });
+    assert.equal(inspected.Ok, true, inspected.Message);
+    const controlNames = inspected.Data.map((item) => item.Name);
+    assert.ok(controlNames.includes('Click target'), `Click fixture control was not exposed by UIA: ${JSON.stringify(inspected.Data.filter((item) => /click target/i.test(item.Name)))}`);
+    const settings = { applicationControlEnabled: true };
+    const skills = new LocalSkills(new RestrictedFilesystemPolicy(), automation);
+    const security = new SecurityEngine();
+    const workflow = new WorkflowEngine(security, skills, () => settings, () => {});
+    const buttonTarget = { name: 'Click target', controlType: 'button' };
+    const pointerPlan = workflow.planProposal({ steps: [{ toolId: 'automation.move-pointer', input: { handle, target: buttonTarget } }] }, 'Move the pointer to the currently observed START button.');
+    const pointerResult = await workflow.execute(pointerPlan.id);
+    assert.equal(pointerResult.status, 'completed', pointerResult.message);
+    const clickPlan = workflow.planProposal({ steps: [{ toolId: 'automation.click', input: { handle, target: buttonTarget, verification: { target: { name: 'DONE', controlType: 'button' }, name: 'DONE' } } }] }, 'Click the current START button and verify it changes to DONE.');
+    assert.equal((await workflow.execute(clickPlan.id)).status, 'awaiting-confirmation');
+    const clicked = await workflow.execute(clickPlan.id, clickPlan.steps[0].id);
+    assert.equal(clicked.status, 'completed', clicked.message);
+    const finalState = (await automation.request({ id: 'ylw-pointer-after-click', operation: 'controls', handle, maxElements: 150 })).Data;
+    assert.ok(finalState.some((item) => item.Name === 'DONE'));
+    app.focus({ steal: true }); window.show(); window.focus(); window.moveTop();
+    const dragTarget = { name: 'Drag source', controlType: 'text' };
+    const dropTarget = { name: 'Drop target', controlType: 'text' };
+    const dragPlan = workflow.planProposal({ steps: [{ toolId: 'automation.drag-drop', input: { handle, target: dragTarget, destinationTarget: dropTarget, verification: { target: { name: 'Dropped item: Dragged item', controlType: 'text' }, name: 'Dropped item: Dragged item' } } }] }, 'Drag the observed source to the observed drop target and verify its new label.');
+    assert.equal((await workflow.execute(dragPlan.id)).status, 'awaiting-confirmation');
+    const dragged = await workflow.execute(dragPlan.id, dragPlan.steps[0].id);
+    assert.equal(dragged.status, 'completed', dragged.message);
+    const afterDrag = (await automation.request({ id: 'ylw-pointer-after-drag', operation: 'controls', handle, maxElements: 150 })).Data;
+    assert.ok(afterDrag.some((item) => item.Name === 'Dropped item: Dragged item'));
+    assert.ok(!afterDrag.some((item) => item.Name === 'Drag source'));
+    app.focus({ steal: true }); window.show(); window.focus(); window.moveTop();
+    await window.webContents.executeJavaScript("document.querySelector('#keyboard').focus()", true);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const keyboardPlan = workflow.planProposal({ steps: [{ toolId: 'automation.key-chord', input: { handle, target: { name: 'Keyboard target', controlType: 'edit' }, keys: ['CTRL', 'K'], verification: { target: { name: 'Keyboard done', controlType: 'edit' }, name: 'Keyboard done' } } }] }, 'Send Ctrl+K to the observed Keyboard target and verify its accessible name changes.');
+    assert.equal((await workflow.execute(keyboardPlan.id)).status, 'awaiting-confirmation');
+    const keyboardResult = await workflow.execute(keyboardPlan.id, keyboardPlan.steps[0].id);
+    assert.equal(keyboardResult.status, 'completed', keyboardResult.message);
+    console.log(JSON.stringify({ result: 'passed', accessibleControlCount: inspected.Data.length, pointerTargetGroundedByCurrentUia: true, clickPolicyConfirmed: true, clickPostconditionVerified: true, keyboardPolicyConfirmed: true, keyboardPostconditionVerified: true, dragPolicyConfirmed: true, dragDropPostconditionVerified: true }));
+  } finally {
+    automation.dispose();
+    if (window && !window.isDestroyed()) window.destroy();
+    app.quit();
+  }
+}).catch((error) => { console.error(error); app.exit(1); });

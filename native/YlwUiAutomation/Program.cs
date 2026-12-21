@@ -11,10 +11,10 @@ using System.Windows.Automation;
 
 record Target(string? AutomationId, string? Name, string? ControlType, string? NamePrefix);
 record Verification(Target? Target, string? Name, string? Value, bool? Selected);
-record Request(string? Id, string? Operation, long? Handle, int? MaxElements, Target? Target, string? Text, string? Direction, string? Amount, string? WindowState, Verification? Verification);
+record Request(string? Id, string? Operation, long? Handle, int? MaxElements, Target? Target, Target? DestinationTarget, string? Text, string? Direction, string? Amount, string? WindowState, string[]? Keys, Verification? Verification);
 record Rect(double X, double Y, double Width, double Height);
-record Element(string Name, string AutomationId, string ControlType, Rect Bounds, bool Enabled, bool Visible);
-record UserContext(string ForegroundProcess, uint IdleSeconds);
+record Element(string Name, string AutomationId, string ControlType, Rect Bounds, bool Enabled, bool Visible, bool Scrollable, bool Invokable);
+record UserContext(string ForegroundProcess, uint IdleSeconds, uint LastInputTick);
 record Response(bool Ok, string Message, object? Data = null);
 
 static class Native {
@@ -22,12 +22,16 @@ static class Native {
   [DllImport("user32.dll")] internal static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetWindowText(IntPtr handle, StringBuilder text, int maximum);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetWindowTextLength(IntPtr handle);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetClassName(IntPtr handle, StringBuilder className, int maximum);
   [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] internal static extern bool IsWindowEnabled(IntPtr hWnd);
   [DllImport("user32.dll")] internal static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] internal static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] internal static extern bool GetCursorPos(out POINT point);
+  [DllImport("user32.dll")] internal static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll", SetLastError = true)] internal static extern bool PostMessage(IntPtr handle, uint message, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll", SetLastError = true)] internal static extern uint SendInput(uint count, Input[] inputs, int size);
   [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
@@ -37,8 +41,10 @@ static class Native {
   [StructLayout(LayoutKind.Sequential)] internal struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] internal struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
   [StructLayout(LayoutKind.Sequential)] internal struct Input { public uint Type; public InputUnion Union; }
-  [StructLayout(LayoutKind.Explicit, Size = 32)] internal struct InputUnion { [FieldOffset(0)] public KeyboardInput Keyboard; }
+  [StructLayout(LayoutKind.Explicit, Size = 32)] internal struct InputUnion { [FieldOffset(0)] public KeyboardInput Keyboard; [FieldOffset(0)] public MouseInput Mouse; }
   [StructLayout(LayoutKind.Sequential)] internal struct KeyboardInput { public ushort VirtualKey; public ushort Scan; public uint Flags; public uint Time; public UIntPtr ExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] internal struct MouseInput { public int X; public int Y; public uint MouseData; public uint Flags; public uint Time; public UIntPtr ExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] internal struct POINT { public int X; public int Y; }
 }
 
 public static class Program {
@@ -51,6 +57,7 @@ private static readonly Dictionary<string, ControlType> ControlTypes = new(Strin
   ["listitem"] = ControlType.ListItem,
   ["menuitem"] = ControlType.MenuItem,
   ["tabitem"] = ControlType.TabItem,
+  ["text"] = ControlType.Text,
     ["window"] = ControlType.Window,
 };
   [STAThread]
@@ -77,6 +84,7 @@ try {
   if (op == "scroll-into-view") { Write(ScrollIntoView(target)); return; }
   if (!CanAct(target, out var actionError)) { Write(new Response(false, actionError!)); return; }
   if (op == "invoke") { Write(Invoke(root, target, request.Verification)); return; }
+  if (op == "activate") { Write(Activate(handle, root, target, request.Verification)); return; }
   if (op == "set-value") { Write(SetValue(target, request.Text)); return; }
   if (op == "read-value") { Write(ReadValue(target)); return; }
   if (op == "press-enter") { Write(PressAddressEnter(handle, target)); return; }
@@ -84,6 +92,14 @@ try {
   if (op == "select-tab") { Write(SelectTab(target)); return; }
   if (op == "close-tab") { Write(CloseTab(root, target)); return; }
   if (op == "window-state") { Write(SetWindowState(target, request.WindowState)); return; }
+  if (op == "move-pointer") { Write(MovePointer(handle, target)); return; }
+  if (op == "click") { Write(Click(handle, root, target, request.Verification)); return; }
+  if (op == "drag-drop") {
+    var destination = FindTarget(root, request.DestinationTarget!, out var destinationError);
+    Write(destination is null ? new Response(false, $"Drop destination not found: {destinationError ?? "the selector did not match"}") : DragDrop(handle, root, target, destination, request.Verification));
+    return;
+  }
+  if (op == "key-chord") { Write(KeyChord(handle, root, target, request.Keys, request.Verification)); return; }
   Write(new Response(false, "Unsupported native operation."));
 } catch (Exception error) {
   var chain = new List<object>();
@@ -109,16 +125,21 @@ static IEnumerable<object> Windows(int maximum) {
   var results = new List<object>();
   Native.EnumWindows((handle, _) => {
     if (results.Count >= maximum) return false;
-    if (!Native.IsWindowVisible(handle) || Native.GetWindowTextLength(handle) <= 0) return true;
+    if (!Native.IsWindowVisible(handle)) return true;
     try {
-      var title = new StringBuilder(257);
-      Native.GetWindowText(handle, title, title.Capacity);
-      if (title.Length == 0) return true;
-      Native.GetWindowRect(handle, out var rect);
-      if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) return true;
+      var className = new StringBuilder(257);
+      Native.GetClassName(handle, className, className.Capacity);
+      var shellTaskbar = className.ToString() is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
       Native.GetWindowThreadProcessId(handle, out var processId);
       var process = Process.GetProcessById((int)processId);
-      results.Add(new { handle = handle.ToInt64(), processId, process = process.ProcessName, title = title.ToString(), bounds = new Rect(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top) });
+      var shellSearch = process.ProcessName is "SearchHost" or "SearchApp" or "StartMenuExperienceHost" or "ShellExperienceHost";
+      if (Native.GetWindowTextLength(handle) <= 0 && !shellTaskbar && !shellSearch) return true;
+      var title = new StringBuilder(257);
+      Native.GetWindowText(handle, title, title.Capacity);
+      if (title.Length == 0 && !shellTaskbar && !shellSearch) return true;
+      Native.GetWindowRect(handle, out var rect);
+      if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) return true;
+      results.Add(new { handle = handle.ToInt64(), processId, process = process.ProcessName, title = title.Length > 0 ? title.ToString() : className.ToString(), className = className.ToString(), foreground = Native.GetForegroundWindow() == handle, bounds = new Rect(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top) });
     } catch (Exception) { /* A window can close while it is enumerated. */ }
     return true;
   }, IntPtr.Zero);
@@ -151,26 +172,30 @@ static Response ReadUserContext() {
       catch (ArgumentException) { /* Foreground process exited during the sample. */ }
     }
   }
-  return new Response(true, "Local foreground process and input inactivity read.", new UserContext(processName, idleSeconds));
+  return new Response(true, "Local foreground process and input inactivity read.", new UserContext(processName, idleSeconds, input.dwTime));
 }
 static IEnumerable<Element> Controls(IntPtr handle, int maximum) {
   var root = AutomationElement.FromHandle(handle); var condition = new PropertyCondition(AutomationElement.IsControlElementProperty, true);
   var all = root.FindAll(TreeScope.Descendants, condition); var values = new List<Element>();
-  for (var i = 0; i < Math.Min(all.Count, 5_000) && values.Count < maximum; i++) { var item = all[i]; var bounds = item.Current.BoundingRectangle; if (bounds.IsEmpty) continue; values.Add(new Element(item.Current.Name, item.Current.AutomationId, item.Current.ControlType.ProgrammaticName, new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height), item.Current.IsEnabled, !item.Current.IsOffscreen)); }
+  for (var i = 0; i < Math.Min(all.Count, 5_000) && values.Count < maximum; i++) { var item = all[i]; var bounds = item.Current.BoundingRectangle; if (bounds.IsEmpty) continue; values.Add(new Element(item.Current.Name, item.Current.AutomationId, item.Current.ControlType.ProgrammaticName, new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height), item.Current.IsEnabled, !item.Current.IsOffscreen, item.GetCurrentPropertyValue(AutomationElement.IsScrollPatternAvailableProperty) is true, item.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty) is true)); }
   return values;
 }
 static bool ValidRequest(Request request, out string? reason) {
   reason = null;
   var operation = request.Operation?.ToLowerInvariant();
   if (request.Id is null || request.Id.Length is < 1 or > 80 || !request.Id.All(ch => char.IsLetterOrDigit(ch) || ch is '_' or '-')) { reason = "Invalid request identifier."; return false; }
-  if (operation is not ("diagnostics" or "user-context" or "foreground" or "windows" or "controls" or "focus" or "close-window" or "invoke" or "set-value" or "read-value" or "press-enter" or "scroll" or "scroll-into-view" or "select-tab" or "close-tab" or "window-state")) { reason = "Unsupported native operation."; return false; }
+  if (operation is not ("diagnostics" or "user-context" or "foreground" or "windows" or "controls" or "focus" or "close-window" or "invoke" or "activate" or "set-value" or "read-value" or "press-enter" or "scroll" or "scroll-into-view" or "select-tab" or "close-tab" or "window-state" or "move-pointer" or "click" or "drag-drop" or "key-chord")) { reason = "Unsupported native operation."; return false; }
   if (operation == "close-window" && request.Handle is not > 0) { reason = "Closing requires an explicit window handle."; return false; }
   if (operation == "press-enter" && request.Handle is not > 0) { reason = "Address entry requires an explicit window handle."; return false; }
   if (request.Handle is <= 0) { reason = "Invalid window handle."; return false; }
   if (request.MaxElements is < 1 or > 200) { reason = "Invalid maximum control count."; return false; }
-  if (operation is "invoke" or "set-value" or "read-value" or "press-enter" or "select-tab" or "close-tab" or "window-state" && !ValidTarget(request.Target)) { reason = "A valid control selector is required."; return false; }
+  if (operation is "invoke" or "activate" or "set-value" or "read-value" or "press-enter" or "select-tab" or "close-tab" or "window-state" or "move-pointer" or "click" or "drag-drop" or "key-chord" && !ValidTarget(request.Target)) { reason = "A valid control selector is required."; return false; }
+  if (operation == "drag-drop" && !ValidTarget(request.DestinationTarget)) { reason = "A valid destination control selector is required."; return false; }
   if (request.Target is not null && !ValidTarget(request.Target)) { reason = "Invalid control selector."; return false; }
   if (operation == "set-value" && (request.Text is null || request.Text.Length > MaxTextLength)) { reason = "Text entry must be between 1 and 2000 characters."; return false; }
+  if (operation is "click" or "drag-drop" && (request.Verification is null || !ValidTarget(request.Verification.Target))) { reason = "Mouse actions require a structured post-action verification target."; return false; }
+  if (operation == "key-chord" && (request.Verification is null || !ValidTarget(request.Verification.Target) || !ValidKeyChord(request.Keys))) { reason = "Keyboard actions require an allowed key chord and a structured post-action verification."; return false; }
+  if (request.Verification is not null && (!ValidTarget(request.Verification.Target) || request.Verification.Name is { Length: > 256 } || request.Verification.Value is { Length: > 256 })) { reason = "Invalid post-action verification selector."; return false; }
   if (operation == "scroll" && request.Direction is not null && request.Direction is not ("up" or "down" or "left" or "right")) { reason = "Invalid scroll direction."; return false; }
   if (operation == "scroll" && request.Amount is not null && request.Amount is not ("small" or "large")) { reason = "Invalid scroll amount."; return false; }
   if (operation == "window-state" && request.WindowState is not ("minimize" or "maximize" or "normal")) { reason = "Invalid window state."; return false; }
@@ -182,6 +207,29 @@ static bool ValidTarget(Target? target) {
   if (!values.Any(value => !string.IsNullOrWhiteSpace(value))) return false;
   if (values.Any(value => value is { Length: > 256 })) return false;
   return target.ControlType is null || ControlTypes.ContainsKey(target.ControlType);
+}
+static Dictionary<string, ushort> CreateVirtualKeys() {
+  var keys = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase) {
+    ["CTRL"] = 0x11, ["CONTROL"] = 0x11, ["SHIFT"] = 0x10, ["ALT"] = 0x12,
+    ["ENTER"] = 0x0D, ["TAB"] = 0x09, ["ESC"] = 0x1B, ["SPACE"] = 0x20,
+    ["BACKSPACE"] = 0x08, ["DELETE"] = 0x2E, ["HOME"] = 0x24, ["END"] = 0x23,
+    ["PAGEUP"] = 0x21, ["PAGEDOWN"] = 0x22, ["UP"] = 0x26, ["DOWN"] = 0x28,
+    ["LEFT"] = 0x25, ["RIGHT"] = 0x27,
+  };
+  for (var code = (ushort)'A'; code <= (ushort)'Z'; code++) keys[((char)code).ToString()] = code;
+  for (var code = (ushort)'0'; code <= (ushort)'9'; code++) keys[((char)code).ToString()] = code;
+  for (ushort function = 1; function <= 12; function++) keys[$"F{function}"] = (ushort)(0x70 + function - 1);
+  return keys;
+}
+static bool ValidKeyChord(string[]? keys) {
+  var virtualKeys = CreateVirtualKeys();
+  if (keys is null || keys.Length is < 1 or > 4 || keys.Any(key => !virtualKeys.ContainsKey(key))) return false;
+  var modifiers = keys.Take(keys.Length - 1).ToArray();
+  if (modifiers.Any(key => !new[] { "CTRL", "CONTROL", "SHIFT", "ALT" }.Contains(key, StringComparer.OrdinalIgnoreCase))) return false;
+  if (modifiers.Distinct(StringComparer.OrdinalIgnoreCase).Count() != modifiers.Length) return false;
+  if (new[] { "CTRL", "CONTROL", "SHIFT", "ALT" }.Contains(keys[^1], StringComparer.OrdinalIgnoreCase)) return false;
+  if (keys.Length > 1 && keys.Take(keys.Length - 1).Any(key => key.Equals("ALT", StringComparison.OrdinalIgnoreCase)) && keys[^1].Equals("TAB", StringComparison.OrdinalIgnoreCase)) return false;
+  return true;
 }
 static Response Focus(IntPtr handle) {
   var requested = Native.SetForegroundWindow(handle);
@@ -214,10 +262,14 @@ static AutomationElement? FindTarget(AutomationElement root, Target selector, ou
         && (selector.NamePrefix is null || current.Name.StartsWith(selector.NamePrefix, StringComparison.OrdinalIgnoreCase))
         && (selector.ControlType is null || current.ControlType == ControlTypes[selector.ControlType]);
     } catch (ElementNotAvailableException) { return false; }
-  }).Take(2).ToArray();
+  }).GroupBy(RuntimeIdentity, StringComparer.Ordinal).Select(group => group.First()).Take(2).ToArray();
   if (candidates.Length == 0) { error = "The requested control was not found in the selected window."; return null; }
   if (candidates.Length > 1) { error = "The requested control selector is ambiguous."; return null; }
   return candidates[0];
+}
+static string RuntimeIdentity(AutomationElement element) {
+  try { var current = element.Current; var bounds = current.BoundingRectangle; return $"{current.NativeWindowHandle}:{current.AutomationId}:{current.ControlType.ProgrammaticName}:{current.Name}:{bounds.X:0.##},{bounds.Y:0.##},{bounds.Width:0.##},{bounds.Height:0.##}"; }
+  catch (ElementNotAvailableException) { return $"unavailable:{element.GetHashCode()}"; }
 }
 static bool CanAct(AutomationElement element, out string? error) {
   error = null;
@@ -235,11 +287,139 @@ static Response ScrollIntoView(AutomationElement target) {
   var visible = !target.Current.IsOffscreen && !target.Current.BoundingRectangle.IsEmpty;
   return new Response(visible, visible ? "The selected control is visible after scrolling." : "The selected control could not be brought into view.", new { target = Describe(target) });
 }
+static Response MovePointer(IntPtr handle, AutomationElement target) {
+  if (!CanAct(target, out var reason)) return new Response(false, reason ?? "The target is not interactive.");
+  if (!Native.SetForegroundWindow(handle) || Native.GetForegroundWindow() != handle) return new Response(false, "The target window could not be focused before pointer movement.");
+  var rectangle = target.Current.BoundingRectangle;
+  if (!TryCenter(rectangle, out var x, out var y)) return new Response(false, "The current accessibility bounds are not a safe pointer target.");
+  if (!Native.SetCursorPos(x, y) || !Native.GetCursorPos(out var point) || Math.Abs(point.X - x) > 2 || Math.Abs(point.Y - y) > 2) return new Response(false, "Windows did not place the pointer on the currently observed control.");
+  return new Response(true, "Pointer moved to the center of the current accessible control bounds.", new { target = Describe(target), cursor = new { x = point.X, y = point.Y }, observedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+}
+static Response Click(IntPtr handle, AutomationElement root, AutomationElement target, Verification? verification) {
+  if (verification is null) return new Response(false, "Click requires an expected post-action state.");
+  if (!CanAct(target, out var reason)) return new Response(false, reason ?? "The target is not interactive.");
+  if (!Native.SetForegroundWindow(handle) || Native.GetForegroundWindow() != handle) return new Response(false, "The target window could not be focused before clicking.");
+  // Prefer the control's own accessible action when it supports one. This
+  // avoids DPI/coordinate ambiguity while preserving the same verified UIA
+  // target and postcondition. Pointer input remains the fallback for controls
+  // whose semantics require a real mouse event.
+  if (target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern) && pattern is InvokePattern invoke) {
+    invoke.Invoke();
+    Thread.Sleep(40);
+    return Verify(root, verification, "Accessible click and requested application postcondition verified.");
+  }
+  if (!TryCenter(target.Current.BoundingRectangle, out var x, out var y)) return new Response(false, "The current accessibility bounds are not a safe click target.");
+  if (!Native.SetCursorPos(x, y)) return new Response(false, "Windows rejected pointer movement to the observed control.");
+  var sent = SendMouse(0x0002) && SendMouse(0x0004);
+  if (!sent) return new Response(false, "Windows rejected the click input.");
+  Thread.Sleep(120);
+  return Verify(root, verification, "Mouse click and requested application postcondition verified.");
+}
+static Response DragDrop(IntPtr handle, AutomationElement root, AutomationElement source, AutomationElement destination, Verification? verification) {
+  if (verification is null) return new Response(false, "Drag and drop requires an expected post-action state.");
+  if (ReferenceEquals(source, destination)) return new Response(false, "Source and destination must be different accessible controls.");
+  if (!CanAct(source, out var sourceError)) return new Response(false, sourceError ?? "The drag source is not interactive.");
+  if (!CanAct(destination, out var destinationError)) return new Response(false, destinationError ?? "The drop destination is not interactive.");
+  if (!Native.SetForegroundWindow(handle) || Native.GetForegroundWindow() != handle) return new Response(false, "The target window could not be focused before drag and drop.");
+  if (!TryCenter(source.Current.BoundingRectangle, out var sourceX, out var sourceY) || !TryCenter(destination.Current.BoundingRectangle, out var destinationX, out var destinationY)) return new Response(false, "Current accessibility bounds do not provide safe drag and drop points.");
+  if (!Native.SetCursorPos(sourceX, sourceY) || !SendMouse(0x0002)) return new Response(false, "Windows rejected drag start at the observed source control.");
+  Thread.Sleep(120);
+  var moved = true;
+  for (var index = 1; index <= 8 && moved; index++) {
+    var stepX = sourceX + (destinationX - sourceX) * index / 8;
+    var stepY = sourceY + (destinationY - sourceY) * index / 8;
+    moved = SendMouseMove(stepX, stepY);
+    Thread.Sleep(18);
+  }
+  moved = moved && Native.GetCursorPos(out var finalPoint) && Math.Abs(finalPoint.X - destinationX) <= 3 && Math.Abs(finalPoint.Y - destinationY) <= 3;
+  Thread.Sleep(150);
+  var released = SendMouse(0x0004);
+  if (!moved || !released) return new Response(false, "Windows rejected the drag movement or release.");
+  Thread.Sleep(180);
+  return Verify(root, verification, "Drag and drop completed and the requested application postcondition was verified.");
+}
+static Response KeyChord(IntPtr handle, AutomationElement root, AutomationElement target, string[]? keys, Verification? verification) {
+  if (verification is null || !ValidKeyChord(keys)) return new Response(false, "Keyboard action requires an allowed key chord and a postcondition.");
+  if (!CanAct(target, out var reason)) return new Response(false, reason ?? "The target is not keyboard-accessible.");
+  if (LooksSensitive(target)) return new Response(false, "Keyboard shortcuts are blocked on password and credential controls.");
+  if (!Native.SetForegroundWindow(handle) || Native.GetForegroundWindow() != handle) return new Response(false, "The target window could not be focused before keyboard input.");
+  Thread.Sleep(40);
+  AutomationElement focused;
+  try { focused = AutomationElement.FocusedElement; }
+  catch (InvalidOperationException) { return new Response(false, "Windows did not expose the currently focused accessible control."); }
+  try {
+    var focusedProcess = focused.Current.ProcessId;
+    if (focusedProcess != target.Current.ProcessId && focusedProcess != root.Current.ProcessId) return new Response(false, "Keyboard input was blocked because keyboard focus is outside the requested application.");
+  } catch (InvalidOperationException) { return new Response(false, "Windows could not verify that keyboard focus remains in the requested application."); }
+  if (LooksSensitive(focused)) return new Response(false, "Keyboard shortcuts are blocked while a password or credential control has focus.");
+  var chord = keys!;
+  var virtualKeys = CreateVirtualKeys();
+  var inputs = new List<Native.Input>();
+  foreach (var modifier in chord.Take(chord.Length - 1)) inputs.Add(KeyInput(virtualKeys[modifier], false));
+  var terminal = virtualKeys[chord[^1]];
+  inputs.Add(KeyInput(terminal, false)); inputs.Add(KeyInput(terminal, true));
+  foreach (var modifier in chord.Take(chord.Length - 1).Reverse()) inputs.Add(KeyInput(virtualKeys[modifier], true));
+  var sent = Native.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Native.Input>()) == inputs.Count;
+  if (!sent) return new Response(false, "Windows rejected the keyboard input sequence.");
+  Thread.Sleep(120);
+  return Verify(root, verification, "Keyboard chord and requested application postcondition verified.");
+}
+static Native.Input KeyInput(ushort key, bool release) => new() { Type = 1, Union = new Native.InputUnion { Keyboard = new Native.KeyboardInput { VirtualKey = key, Flags = release ? 0x0002u : 0u } } };
+static bool TryCenter(System.Windows.Rect rectangle, out int x, out int y) {
+  x = y = 0;
+  if (rectangle.IsEmpty || rectangle.Width < 2 || rectangle.Height < 2 || rectangle.Width > 20_000 || rectangle.Height > 20_000) return false;
+  var centerX = rectangle.Left + rectangle.Width / 2;
+  var centerY = rectangle.Top + rectangle.Height / 2;
+  if (!double.IsFinite(centerX) || !double.IsFinite(centerY) || centerX < int.MinValue || centerX > int.MaxValue || centerY < int.MinValue || centerY > int.MaxValue) return false;
+  x = (int)Math.Round(centerX); y = (int)Math.Round(centerY); return true;
+}
+static bool SendMouse(uint flags) {
+  var input = new Native.Input { Type = 0, Union = new Native.InputUnion { Mouse = new Native.MouseInput { Flags = flags } } };
+  return Native.SendInput(1, [input], Marshal.SizeOf<Native.Input>()) == 1;
+}
+static bool SendMouseMove(int x, int y) {
+  const int virtualLeftIndex = 76, virtualTopIndex = 77, virtualWidthIndex = 78, virtualHeightIndex = 79;
+  var left = Native.GetSystemMetrics(virtualLeftIndex); var top = Native.GetSystemMetrics(virtualTopIndex);
+  var width = Native.GetSystemMetrics(virtualWidthIndex); var height = Native.GetSystemMetrics(virtualHeightIndex);
+  if (width <= 1 || height <= 1 || x < left || y < top || x >= left + width || y >= top + height) return false;
+  var absoluteX = (int)Math.Round((x - left) * 65_535d / (width - 1));
+  var absoluteY = (int)Math.Round((y - top) * 65_535d / (height - 1));
+  var input = new Native.Input { Type = 0, Union = new Native.InputUnion { Mouse = new Native.MouseInput { X = absoluteX, Y = absoluteY, Flags = 0x0001 | 0x8000 | 0x4000 } } };
+  return Native.SendInput(1, [input], Marshal.SizeOf<Native.Input>()) == 1;
+}
 static Response Invoke(AutomationElement root, AutomationElement target, Verification? verification) {
-  if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern) || pattern is not InvokePattern invoke) return new Response(false, "The requested control cannot be invoked safely.");
+  if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern) || pattern is not InvokePattern invoke) return new Response(false, "The requested control cannot be invoked safely through InvokePattern.");
   invoke.Invoke();
   if (verification is not null) return Verify(root, verification, "Invocation and requested postcondition verified.");
   return new Response(true, "Invocation pattern completed. No application-specific postcondition was requested.", new { target = Describe(target), verified = "invoke-pattern" });
+}
+static Response Activate(IntPtr handle, AutomationElement root, AutomationElement target, Verification? verification) {
+  if (!CanAct(target, out var reason)) return new Response(false, reason ?? "The requested control is not interactive.");
+  var windowClass = WindowClass(handle);
+  var taskbar = windowClass is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
+  if (!taskbar && (!Native.SetForegroundWindow(handle) || Native.GetForegroundWindow() != handle)) return new Response(false, "The target window could not be focused before activation.");
+  if (target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern) && pattern is InvokePattern invoke) {
+    invoke.Invoke();
+    return verification is not null
+      ? Verify(root, verification, "InvokePattern and requested postcondition verified.")
+      : new Response(true, "The control was activated through InvokePattern.", new { target = Describe(target), method = "invoke-pattern" });
+  }
+  var type = target.Current.ControlType;
+  if (type != ControlType.Button && type != ControlType.MenuItem && type != ControlType.ListItem && type != ControlType.Hyperlink && type != ControlType.TabItem)
+    return new Response(false, "Physical activation is restricted to a freshly resolved button, menu item, list item, hyperlink, or tab.");
+  if (!TryCenter(target.Current.BoundingRectangle, out var x, out var y)) return new Response(false, "The current accessibility bounds are not a safe activation point.");
+  if (!Native.SetCursorPos(x, y)) return new Response(false, "Windows rejected pointer movement to the observed control bounds.");
+  var sent = SendMouse(0x0002) && SendMouse(0x0004);
+  if (!sent) return new Response(false, "Windows rejected activation input.");
+  Thread.Sleep(120);
+  return verification is not null
+    ? Verify(root, verification, "Observed-bounds activation and requested postcondition verified.")
+    : new Response(true, "The freshly resolved accessible control was activated at its current bounds; the caller must verify the resulting UI state.", new { target = Describe(target), method = "observed-bounds-pointer" });
+}
+static string WindowClass(IntPtr handle) {
+  var value = new StringBuilder(256);
+  _ = Native.GetClassName(handle, value, value.Capacity);
+  return value.ToString();
 }
 static Response SetValue(AutomationElement target, string? text) {
   if (text is null || text.Length > MaxTextLength) return new Response(false, "Invalid text entry.");
@@ -329,6 +509,10 @@ static Response SetWindowState(AutomationElement target, string? requested) {
   };
   window.SetWindowVisualState(state);
   var verified = window.Current.WindowVisualState == state;
+  if (verified && state == WindowVisualState.Normal) {
+    var handle = new IntPtr(target.Current.NativeWindowHandle);
+    verified = handle != IntPtr.Zero && Native.SetForegroundWindow(handle) && Native.GetForegroundWindow() == handle;
+  }
   return new Response(verified, verified ? "Window state verified." : "Windows did not apply the requested window state.", new { state = window.Current.WindowVisualState.ToString() });
 }
 static Response Verify(AutomationElement root, Verification verification, string success) {
@@ -348,7 +532,7 @@ static Response Verify(AutomationElement root, Verification verification, string
 }
 static Element Describe(AutomationElement item) {
   var bounds = item.Current.BoundingRectangle;
-  return new Element(item.Current.Name, item.Current.AutomationId, item.Current.ControlType.ProgrammaticName, new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height), item.Current.IsEnabled, !item.Current.IsOffscreen);
+  return new Element(item.Current.Name, item.Current.AutomationId, item.Current.ControlType.ProgrammaticName, new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height), item.Current.IsEnabled, !item.Current.IsOffscreen, item.GetCurrentPropertyValue(AutomationElement.IsScrollPatternAvailableProperty) is true, item.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty) is true);
 }
 static void Write(Response response) => Console.Out.Write(JsonSerializer.Serialize(response));
 }

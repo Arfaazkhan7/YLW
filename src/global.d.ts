@@ -50,6 +50,8 @@ declare global {
       tasks: {
         plan: (text: string) => Promise<YlwTask>;
         execute: (id: string) => Promise<YlwTask>;
+        resume: (id: string, choiceId: string) => Promise<YlwTask>;
+        clarify: (id: string, answer: string) => Promise<YlwTask>;
         cancel: (id: string) => void;
         get: (id: string) => Promise<YlwTask | null>;
         onEvent: (listener: (event: YlwTaskEvent) => void) => () => void;
@@ -58,14 +60,22 @@ declare global {
         recognizerStatus: () => Promise<{ available: boolean; executableConfigured: boolean; modelConfigured: boolean; message: string }>;
         chooseWhisperExecutable: () => Promise<string | null>;
         chooseWhisperModel: () => Promise<string | null>;
-        transcribe: (wavBase64: string) => Promise<{ text: string; language: string }>;
+        openReleasePage: () => Promise<void>;
+        downloadModel: () => Promise<{ ok: boolean; cancelled?: boolean; path?: string; bytes?: number }>;
+        cancelModelDownload: () => void;
+        onModelDownloadProgress: (listener: (value: { received: number; total: number }) => void) => () => void;
+        transcribe: (wavBase64: string, language?: 'auto' | 'en' | 'ta') => Promise<{ text: string; language: string }>;
         cancelTranscription: () => void;
         onPushToTalk: (listener: () => void) => () => void;
       };
       reminders: { onDelivered: (listener: (value: { title: string; missed: boolean }) => void) => () => void; };
       media: { onChanged: (listener: (value: { kind: 'started' | 'stopped' | 'changed'; application: string; title: string; status: string }) => void) => () => void; };
-      companion: { onContext: (listener: (value: { kind: 'active-application'; application: string } | { kind: 'break-suggestion'; activeMinutes: number }) => void) => () => void; };
+      companion: { onContext: (listener: (value: { kind: 'active-application'; application: string } | { kind: 'welcome-back' } | { kind: 'break-suggestion'; activeMinutes: number }) => void) => () => void; };
       uia: { status: () => Promise<{ available: boolean; activeRequests: number }>; };
+      spatial: {
+        onState: (listener: (state: { taskId?: string; phase: string; message: string; targetPoint?: { x: number; y: number } }) => void) => () => void;
+        gestureComplete: (actionId: string, reached: boolean) => void;
+      };
       window: {
         moveBy: (x: number, y: number) => void;
         setDragging: (active: boolean) => void;
@@ -142,7 +152,7 @@ declare global {
     formatVersion: string | null;
   }
 
-  type WalkDirection = 'LEFT' | 'RIGHT';
+  type WalkDirection = 'LEFT' | 'RIGHT' | 'UP' | 'DOWN' | 'UP_LEFT' | 'UP_RIGHT' | 'DOWN_LEFT' | 'DOWN_RIGHT';
   type WalkState = {
     phase: 'IDLE' | 'TURNING' | 'WALKING' | 'STOPPING';
     direction: WalkDirection | null;
@@ -164,6 +174,6 @@ declare global {
   type YlwLocalTool = { id: string; title: string; permission: string; risk: string; timeoutMs: number; cancellable: boolean };
   type YlwPolicyDecision = { allowed: boolean; requiresConfirmation: boolean; reason: string; risk: string };
   type YlwActivityRecord = { timestamp: number; action: string; decision: string };
-  type YlwTask = { id: string; title: string; status: string; message: string; steps: Array<{ id: string; toolId: string; status: string }> };
+  type YlwTask = { id: string; title: string; originalRequest?: string; status: string; message: string; choices?: Array<{ id: string; label: string; description?: string }>; selectedTarget?: { id: string; label: string; description?: string }; steps: Array<{ id: string; toolId: string; status: string }> };
   type YlwTaskEvent = { taskId: string; type: string; timestamp: number; stepId?: string; message: string };
 }

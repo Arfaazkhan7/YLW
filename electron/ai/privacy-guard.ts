@@ -31,8 +31,8 @@ export class OutboundPrivacyGuard {
     const value = text.trim();
     if (!value) return false;
     const patterns = [
-      /(?:^|\s)[a-z]:\\(?:users|windows|program files|documents|desktop|downloads)\\/i,
-      /\\\\(?:[^\\\s]+)\\(?:users|shares?|documents?)\\/i,
+      /(?:^|[^a-z0-9])[a-z]:\\/i,
+      /(?:^|[^\\])\\\\[^\\\s]+\\[^\\\s]+/i,
       /(?:^|\s)\/(?:users|home|private|etc|var|tmp)\//i,
       /-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/i,
       /\b(?:password|passphrase|api[_ -]?key|access[_ -]?token|secret|client[_ -]?secret)\b\s*[:=]\s*\S{4,}/i,
