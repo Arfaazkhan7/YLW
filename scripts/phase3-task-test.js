@@ -13,6 +13,26 @@ const { SecurityEngine } = require('../dist-electron/local/security-engine.js');
 const { accessibleControlConfirmation, isAccessibleControlAction } = require('../dist-electron/local/control-confirmation.js');
 const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = require('../dist-electron/tasks/browser-profiles.js');
 
+async function executeApproved(workflow, id) {
+  let result = await workflow.execute(id);
+  let confirmedStepId;
+  while (result.status === 'awaiting-confirmation') {
+    const step = result.steps.find((candidate) => candidate.status === 'awaiting-confirmation');
+    assert.ok(step, 'A confirmed task must identify its pending step.');
+    confirmedStepId = step.id;
+    result = await workflow.execute(id, confirmedStepId);
+  }
+  while (result.status === 'awaiting-observer' || result.status === 'awaiting-confirmation') {
+    const waitingStatus = result.status;
+    const step = result.steps.find((candidate) => candidate.status === waitingStatus);
+    assert.ok(step, 'A waiting task must identify its pending step.');
+    if (waitingStatus === 'awaiting-confirmation') confirmedStepId = step.id;
+    else workflow.recordObserverContact(id, step.id, 'Regression test supplied an explicit Observer contact receipt.');
+    result = await workflow.execute(id, confirmedStepId);
+  }
+  return result;
+}
+
 (async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ylw-phase3-'));
   const settings = { allowedDirectories: [root] };
@@ -95,7 +115,8 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
       ? { verified: true, message: 'UI refreshed.', data: { application: 'installer', title: 'Setup dialog', dialogs: ['Setup dialog'], errors: ['Install failed'] } }
       : { verified: false, message: 'The target control disappeared.' } }, () => ({ applicationControlEnabled: true }), () => {});
     const recoveryPlan = recovery.plan(new LocalIntentRouter().route('maximize the current window'));
-    assert.equal((await recovery.execute(recoveryPlan.id)).status, 'awaiting-confirmation');
+    assert.equal((await recovery.execute(recoveryPlan.id)).status, 'awaiting-observer');
+    recovery.recordObserverContact(recoveryPlan.id, recoveryPlan.steps[0].id);
     assert.equal((await recovery.execute(recoveryPlan.id, recoveryPlan.steps[0].id)).status, 'failed');
     const recoveredState = recovery.get(recoveryPlan.id).state;
     assert.equal(recoveredState.recoveryObservations[0].status, 'observed');
@@ -105,7 +126,8 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
       ? { verified: true, message: 'State refreshed after thrown native error.', data: { application: 'editor', title: 'Save As', dialogs: ['Save As'] } }
       : Promise.reject(new Error('Native automation failed unexpectedly.')) }, () => ({ applicationControlEnabled: true }), () => {});
     const thrownRecoveryPlan = thrownRecovery.plan(new LocalIntentRouter().route('maximize the current window'));
-    assert.equal((await thrownRecovery.execute(thrownRecoveryPlan.id)).status, 'awaiting-confirmation');
+    assert.equal((await thrownRecovery.execute(thrownRecoveryPlan.id)).status, 'awaiting-observer');
+    thrownRecovery.recordObserverContact(thrownRecoveryPlan.id, thrownRecoveryPlan.steps[0].id);
     const thrownRecoveryResult = await thrownRecovery.execute(thrownRecoveryPlan.id, thrownRecoveryPlan.steps[0].id);
     assert.equal(thrownRecoveryResult.status, 'failed');
     assert.match(thrownRecoveryResult.message, /Save As/);
@@ -116,7 +138,8 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
       ? { verified: true, message: 'State refreshed after timeout.', data: { application: 'editor', title: 'Unexpected dialog', dialogs: ['Unexpected dialog'], errors: ['Operation timed out'] } }
       : new Promise(() => {}) }, () => ({ applicationControlEnabled: true }), () => {});
     const timeoutRecoveryPlan = timeoutRecovery.plan(new LocalIntentRouter().route('maximize the current window'));
-    assert.equal((await timeoutRecovery.execute(timeoutRecoveryPlan.id)).status, 'awaiting-confirmation');
+    assert.equal((await timeoutRecovery.execute(timeoutRecoveryPlan.id)).status, 'awaiting-observer');
+    timeoutRecovery.recordObserverContact(timeoutRecoveryPlan.id, timeoutRecoveryPlan.steps[0].id);
     const timeoutRecoveryResult = await timeoutRecovery.execute(timeoutRecoveryPlan.id, timeoutRecoveryPlan.steps[0].id);
     assert.equal(timeoutRecoveryResult.status, 'failed');
     assert.match(timeoutRecoveryResult.message, /Unexpected dialog/);
@@ -131,7 +154,8 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
       return new Promise(() => {});
     } }, () => ({ applicationControlEnabled: true }), () => {});
     const cancellableTimeoutPlan = cancellableTimeoutRecovery.plan(new LocalIntentRouter().route('maximize the current window'));
-    assert.equal((await cancellableTimeoutRecovery.execute(cancellableTimeoutPlan.id)).status, 'awaiting-confirmation');
+    assert.equal((await cancellableTimeoutRecovery.execute(cancellableTimeoutPlan.id)).status, 'awaiting-observer');
+    cancellableTimeoutRecovery.recordObserverContact(cancellableTimeoutPlan.id, cancellableTimeoutPlan.steps[0].id);
     const cancellableTimeoutRun = cancellableTimeoutRecovery.execute(cancellableTimeoutPlan.id, cancellableTimeoutPlan.steps[0].id);
     await timeoutRecoveryReady;
     assert.equal(cancellableTimeoutRecovery.cancel(cancellableTimeoutPlan.id), true);
@@ -146,7 +170,8 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
       return new Promise(() => {});
     } }, () => ({ applicationControlEnabled: true }), () => {});
     const cancelRecoveryPlan = cancelDuringRecovery.plan(new LocalIntentRouter().route('maximize the current window'));
-    assert.equal((await cancelDuringRecovery.execute(cancelRecoveryPlan.id)).status, 'awaiting-confirmation');
+    assert.equal((await cancelDuringRecovery.execute(cancelRecoveryPlan.id)).status, 'awaiting-observer');
+    cancelDuringRecovery.recordObserverContact(cancelRecoveryPlan.id, cancelRecoveryPlan.steps[0].id);
     const runningRecovery = cancelDuringRecovery.execute(cancelRecoveryPlan.id, cancelRecoveryPlan.steps[0].id);
     await recoveryReady;
     assert.equal(cancelDuringRecovery.cancel(cancelRecoveryPlan.id), true);
@@ -199,9 +224,18 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
     assert.equal((await latestPdfWorkflow.execute(latestPdfPlan.id)).status, 'awaiting-selection');
     const latestPdfConfirmation = await latestPdfWorkflow.resume(latestPdfPlan.id, path.join(root, 'latest.pdf'));
     assert.equal(latestPdfConfirmation.status, 'awaiting-confirmation');
+    assert.equal(latestPdfWorkflow.recordObserverContact(latestPdfPlan.id, latestPdfPlan.steps[1].id), true, 'Opening a selected file requires a verified Observer receipt before the registered handler runs.');
     assert.equal((await latestPdfWorkflow.execute(latestPdfPlan.id, latestPdfPlan.steps[1].id)).status, 'completed');
     const presentationIntent = new LocalIntentRouter().route('find my presentation');
     assert.equal(presentationIntent.kind, 'file-search'); assert.equal(presentationIntent.entities.fileType, 'pptx');
+    const approvedFolderReadme = new LocalIntentRouter().route('Find a README file in my approved folders.');
+    assert.equal(approvedFolderReadme.kind, 'file-search');
+    assert.equal(approvedFolderReadme.entities.fileName, 'README');
+    assert.equal(approvedFolderReadme.entities.folder, undefined, 'Approved-directory language must not become a literal relative path.');
+    const currentForegroundFocus = new LocalIntentRouter().route('Focus the current foreground window.');
+    assert.equal(currentForegroundFocus.entities.action, 'inspect-foreground', 'The already-focused foreground window should be verified through read-only observation.');
+    const browserConceptQuestion = new LocalIntentRouter().route('Can you explain how a web browser stores bookmarks?');
+    assert.equal(browserConceptQuestion.kind, 'information', 'Conceptual browser questions must stay on YLW’s informational chat route.');
     const findPresentation = new WorkflowEngine(new SecurityEngine(), { execute: async () => ({ verified: true, message: 'Found matching presentations.', choices: [{ id: 'one', label: 'project.pptx', description: 'D:\\Work\\project.pptx', target: { path: 'D:\\Work\\project.pptx', completeOnSelect: true } }] }) }, () => ({ fileAccessEnabled: true, allowedDirectories: [root] }), () => {});
     const presentationTask = findPresentation.plan(presentationIntent);
     assert.equal((await findPresentation.execute(presentationTask.id)).status, 'awaiting-selection');
@@ -211,7 +245,8 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
     const chainedFindTask = chainedFind.plan(new LocalIntentRouter().route('find my presentation then open calculator'));
     assert.equal((await chainedFind.execute(chainedFindTask.id)).status, 'awaiting-selection');
     const chainedFindApproval = await chainedFind.resume(chainedFindTask.id, 'one');
-    assert.equal(chainedFindApproval.status, 'awaiting-confirmation', 'Opening an application through the embodied launcher requires an explicit user approval.');
+    assert.equal(chainedFindApproval.status, 'awaiting-observer', 'Opening an application uses the Observer launcher gate without an extra ordinary-action confirmation.');
+    chainedFind.recordObserverContact(chainedFindTask.id, chainedFindTask.steps[1].id);
     assert.equal((await chainedFind.execute(chainedFindTask.id, chainedFindTask.steps[1].id)).status, 'completed');
     const sixActions = 'open calculator then open notepad then open explorer then open chrome then close chrome then open calculator';
     assert.equal(new LocalIntentRouter().route(sixActions).steps.length, 6, 'The complete supported six-step request must be retained.');
@@ -225,6 +260,17 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
     const overLimitTask = await overLimitPlanner.plan(sevenActions);
     assert.equal(overLimitTask.status, 'awaiting-clarification');
     assert.equal(overLimitProviderCalls, 0, 'The provider must not silently replace a task whose seventh action exceeded the bound.');
+    let conceptualClassificationCalls = 0;
+    const conceptualPlanner = new TaskPlanningService(new LocalIntentRouter(), { proposeTask: async () => null, understandTask: async () => null, classifyComputerTask: async () => { conceptualClassificationCalls += 1; return { computerTask: true }; } }, new SecurityEngine(), overLimitWorkflow);
+    const conceptualTask = await conceptualPlanner.plan('Can you explain how a web browser stores bookmarks?');
+    assert.equal(conceptualTask.title, 'information');
+    assert.equal(conceptualClassificationCalls, 0, 'Conceptual chat questions must bypass the computer-use classifier.');
+    let currentFocusVisualPlans = 0;
+    const currentFocusWorkflow = { visualReasoningAvailable: () => true, planVisualGoal: () => { currentFocusVisualPlans += 1; return { title: 'unexpected-visual-plan' }; }, plan: (intent) => ({ title: intent.kind, intent }) };
+    const currentFocusPlanner = new TaskPlanningService(new LocalIntentRouter(), { proposeTask: async () => null, understandTask: async () => null, classifyComputerTask: async () => null }, new SecurityEngine(), currentFocusWorkflow);
+    const currentFocusTask = await currentFocusPlanner.plan('Focus the current foreground window.');
+    assert.equal(currentFocusTask.title, 'application-control');
+    assert.equal(currentFocusVisualPlans, 0, 'The current foreground window is verified through the read-only route, not the adaptive visual interaction loop.');
     const projectFolderIntent = new LocalIntentRouter().route('open my Downloads folder');
     assert.equal(projectFolderIntent.entities.action, 'open-matching'); assert.equal(projectFolderIntent.entities.fileName, 'Downloads');
     assert.deepEqual(new WorkflowEngine(new SecurityEngine(), { execute: async () => ({ verified: true, message: 'ok' }) }, () => ({ fileAccessEnabled: true, allowedDirectories: [root] }), () => {}).plan(projectFolderIntent).steps.map((step) => step.toolId), ['file.discover', 'file.open']);
@@ -287,7 +333,8 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
     assert.equal(clarified.status, 'queued');
     assert.match(clarified.originalRequest, /Open the application[\s\S]*Clarification: Calculator/);
     const clarifiedApproval = await clarificationEngine.execute(clarificationTask.id);
-    assert.equal(clarifiedApproval.status, 'awaiting-confirmation');
+    assert.equal(clarifiedApproval.status, 'awaiting-observer');
+    clarificationEngine.recordObserverContact(clarificationTask.id, clarifiedApproval.steps[0].id);
     assert.equal((await clarificationEngine.execute(clarificationTask.id, clarifiedApproval.steps[0].id)).status, 'completed');
     const cancelledClarification = clarificationEngine.plan({ kind: 'ambiguous-task', confidence: .3, entities: {}, steps: [{ kind: 'ambiguous-task', action: 'ambiguous-task', entities: {} }], cloudAllowed: false, clarification: 'Which file?' }, 'Open my file');
     assert.equal(clarificationEngine.cancelPending(cancelledClarification.id), true);
@@ -313,21 +360,26 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
       chosenWindow = input.handle; return { verified: true, message: 'Selected window focused.' };
     } }, () => ({ applicationControlEnabled: true }), () => {});
     const windowSelectionTask = windowSelectionFlow.plan(windowRouter.route('switch to notepad'));
-    assert.equal((await windowSelectionFlow.execute(windowSelectionTask.id)).status, 'awaiting-confirmation');
+    assert.equal((await windowSelectionFlow.execute(windowSelectionTask.id)).status, 'awaiting-observer');
+    windowSelectionFlow.recordObserverContact(windowSelectionTask.id, windowSelectionTask.steps[0].id);
     assert.equal((await windowSelectionFlow.execute(windowSelectionTask.id, windowSelectionTask.steps[0].id)).status, 'awaiting-selection');
     const selectedWindowApproval = await windowSelectionFlow.resume(windowSelectionTask.id, '43');
-    assert.equal(selectedWindowApproval.status, 'awaiting-confirmation');
+    assert.equal(selectedWindowApproval.status, 'awaiting-observer');
+    windowSelectionFlow.recordObserverContact(windowSelectionTask.id, windowSelectionTask.steps[0].id);
     assert.equal((await windowSelectionFlow.execute(windowSelectionTask.id, windowSelectionTask.steps[0].id)).status, 'completed');
     assert.equal(chosenWindow, 43);
     const closePlan = windowWorkflow.plan(windowRouter.route('close notepad'));
     assert.equal(closePlan.steps[0].toolId, 'application.close');
     assert.equal((await windowWorkflow.execute(closePlan.id)).status, 'awaiting-confirmation');
+    windowWorkflow.recordObserverContact(closePlan.id, closePlan.steps[0].id);
     assert.equal((await windowWorkflow.execute(closePlan.id, closePlan.steps[0].id)).status, 'completed');
     const doubleClose = windowWorkflow.plan(windowRouter.route('close notepad then close calculator'));
     assert.equal((await windowWorkflow.execute(doubleClose.id)).status, 'awaiting-confirmation');
+    windowWorkflow.recordObserverContact(doubleClose.id, doubleClose.steps[0].id);
     const afterFirstApproval = await windowWorkflow.execute(doubleClose.id, doubleClose.steps[0].id);
     assert.equal(afterFirstApproval.status, 'awaiting-confirmation');
     assert.equal(afterFirstApproval.steps[1].status, 'awaiting-confirmation');
+    windowWorkflow.recordObserverContact(doubleClose.id, doubleClose.steps[1].id);
     assert.equal((await windowWorkflow.execute(doubleClose.id, doubleClose.steps[1].id)).status, 'completed');
     const switchIntent = windowRouter.route('switch to calculator');
     const switchPlan = windowWorkflow.plan(switchIntent);
@@ -348,30 +400,30 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
     assert.match(pcManagerProcessPrompt, /in PC Manager/);
     const visibleControlActions = ['automation.click', 'automation.invoke', 'automation.select-tab', 'automation.set-value', 'automation.drag-drop', 'automation.key-chord', 'automation.scroll', 'automation.window-state', 'automation.move-pointer'];
     for (const toolId of visibleControlActions) {
-      assert.equal(isAccessibleControlAction(toolId), true, `${toolId} must use the individually confirmed desktop interaction path.`);
+      assert.equal(isAccessibleControlAction(toolId), true, `${toolId} must use the permission-checked Observer interaction path.`);
       assert.match(accessibleControlConfirmation(toolId, { target: { name: 'Continue' }, verification: { target: { name: 'Microsoft PC Manager' } } }), /Approve this action only/);
     }
     const confirmationInputs = {
       'automation.click': { target: { name: 'Continue', controlType: 'button' }, verification: { target: { name: 'Microsoft PC Manager', controlType: 'window' }, name: 'Done' } },
       'automation.invoke': { target: { name: 'Continue', controlType: 'button' }, verification: { target: { name: 'Microsoft PC Manager', controlType: 'window' }, name: 'Done' } },
-      'automation.select-tab': { target: { name: 'Cleanup', controlType: 'tabitem' }, verification: { target: { name: 'Microsoft PC Manager', controlType: 'window' }, selected: true } },
+      'automation.select-tab': { target: { name: 'General', controlType: 'tabitem' }, verification: { target: { name: 'Microsoft PC Manager', controlType: 'window' }, selected: true } },
       'automation.set-value': { target: { name: 'Search', controlType: 'edit' }, text: 'safe query', verification: { target: { name: 'Microsoft PC Manager', controlType: 'window' }, value: 'safe query' } },
       'automation.drag-drop': { target: { name: 'File', controlType: 'listitem' }, destinationTarget: { name: 'Folder', controlType: 'listitem' }, verification: { target: { name: 'Microsoft PC Manager', controlType: 'window' }, name: 'Moved' } },
       'automation.key-chord': { target: { name: 'Search', controlType: 'edit' }, keys: ['ENTER'], verification: { target: { name: 'Microsoft PC Manager', controlType: 'window' }, value: 'done' } },
-      'automation.scroll': { target: { name: 'Cleanup list', controlType: 'listitem' }, direction: 'down' },
+      'automation.scroll': { target: { name: 'Document list', controlType: 'listitem' }, direction: 'down' },
       'automation.window-state': { application: 'Microsoft PC Manager', target: { controlType: 'window' }, windowState: 'normal' },
-      'automation.move-pointer': { target: { name: 'Cleanup', controlType: 'button' } },
+      'automation.move-pointer': { target: { name: 'Help', controlType: 'button' } },
     };
     for (const toolId of visibleControlActions) {
-      assert.equal(new SecurityEngine(controlRegistry).evaluate(toolId, confirmationInputs[toolId], { applicationControlEnabled: true }).requiresConfirmation, true, `${toolId} must wait for one explicit action approval.`);
+      assert.equal(new SecurityEngine(controlRegistry).evaluate(toolId, confirmationInputs[toolId], { applicationControlEnabled: true }).requiresConfirmation, false, `${toolId} should use the enabled permission for an ordinary target.`);
     }
-    assert.equal(new SecurityEngine(controlRegistry).evaluate('application.open', { application: 'Excel' }, { applicationControlEnabled: true }).requiresConfirmation, true, 'Embodied application launch must wait for one explicit approval.');
-    assert.equal(new SecurityEngine(controlRegistry).evaluate('browser.navigate', { browser: 'chrome', url: 'https://example.com' }, { browserAutomationEnabled: true }).requiresConfirmation, true, 'Visible browser navigation must wait for approval before its embodied address-bar interaction.');
-    assert.equal(new SecurityEngine(controlRegistry).evaluate('browser.youtube-search', { browser: 'chrome', query: 'public video query' }, { browserAutomationEnabled: true }).requiresConfirmation, true, 'Visible YouTube search must wait for approval before its embodied browser interaction.');
-    assert.equal(new SecurityEngine(controlRegistry).evaluate('browser.youtube-play-first', { browser: 'chrome' }, { browserAutomationEnabled: true }).requiresConfirmation, true, 'Visible YouTube result selection must wait for approval before Observer approaches or activates a result.');
-    assert.equal(new SecurityEngine(controlRegistry).evaluate('browser.youtube-play-video', { browser: 'chrome', titlePrefix: 'Public video' }, { browserAutomationEnabled: true }).requiresConfirmation, true, 'Title-specific YouTube result selection must wait for approval before Observer approaches or activates a result.');
-    assert.equal(new SecurityEngine(controlRegistry).evaluate('browser.new-tab', { browser: 'chrome' }, { browserAutomationEnabled: true }).requiresConfirmation, true, 'Opening a browser tab must wait for approval before Observer activates its visible New Tab control.');
-    assert.equal(new SecurityEngine(controlRegistry).evaluate('browser.select-tab', { browser: 'chrome', titlePrefix: 'Public page' }, { browserAutomationEnabled: true }).requiresConfirmation, true, 'Selecting a browser tab must wait for approval before Observer approaches or selects it.');
+    assert.equal(new SecurityEngine(controlRegistry).evaluate('application.open', { application: 'unlisted ordinary utility' }, { applicationControlEnabled: true }).requiresConfirmation, false, 'Ordinary app launch is authorized without an application-name allowlist.');
+    assert.equal(new SecurityEngine(controlRegistry).evaluate('browser.navigate', { browser: 'chrome', url: 'https://example.com' }, { browserAutomationEnabled: true }).requiresConfirmation, false, 'Public HTTPS navigation uses the enabled browser permission.');
+    assert.equal(new SecurityEngine(controlRegistry).evaluate('browser.youtube-search', { browser: 'chrome', query: 'public video query' }, { browserAutomationEnabled: true }).requiresConfirmation, false, 'Public search uses the enabled browser permission.');
+    assert.equal(new SecurityEngine(controlRegistry).evaluate('browser.youtube-play-first', { browser: 'chrome' }, { browserAutomationEnabled: true }).requiresConfirmation, false, 'Public media playback uses the enabled browser permission.');
+    assert.equal(new SecurityEngine(controlRegistry).evaluate('browser.youtube-play-video', { browser: 'chrome', titlePrefix: 'Public video' }, { browserAutomationEnabled: true }).requiresConfirmation, false, 'Public media selection uses the enabled browser permission.');
+    assert.equal(new SecurityEngine(controlRegistry).evaluate('browser.new-tab', { browser: 'chrome' }, { browserAutomationEnabled: true }).requiresConfirmation, false, 'Opening a browser tab uses the enabled browser permission.');
+    assert.equal(new SecurityEngine(controlRegistry).evaluate('browser.select-tab', { browser: 'chrome', titlePrefix: 'Public page' }, { browserAutomationEnabled: true }).requiresConfirmation, false, 'Selecting an ordinary browser tab uses the enabled browser permission.');
     const tabSelectionGate = new SecurityEngine(controlRegistry).evaluate('automation.select-tab', { target: { name: 'Cleanup', controlType: 'tabitem' } }, { applicationControlEnabled: true });
     assert.equal(tabSelectionGate.requiresConfirmation, true, 'Selecting a PC Manager page must require its own confirmation.');
     let pcManagerControlActions = 0;
@@ -380,10 +432,20 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
     const pcManagerPlan = pcManagerClickFlow.planProposal({ steps: [pcManagerClick('Deep cleanup'), pcManagerClick('Custom cleanup')] }, 'Inspect PC Manager cleanup choices.');
     assert.equal((await pcManagerClickFlow.execute(pcManagerPlan.id)).status, 'awaiting-confirmation');
     assert.equal(pcManagerControlActions, 0, 'The first PC Manager click must not execute before confirmation.');
+    const pcManagerApproved = await pcManagerClickFlow.execute(pcManagerPlan.id, pcManagerPlan.steps[0].id);
+    assert.equal(pcManagerApproved.status, 'awaiting-observer', 'Confirmation alone cannot execute a visible control before Observer contact.');
+    assert.equal(pcManagerControlActions, 0, 'No click may run while its Observer contact receipt is missing.');
+    pcManagerClickFlow.recordObserverContact(pcManagerPlan.id, pcManagerPlan.steps[0].id);
     const afterFirstClickApproval = await pcManagerClickFlow.execute(pcManagerPlan.id, pcManagerPlan.steps[0].id);
     assert.equal(afterFirstClickApproval.status, 'awaiting-confirmation', 'A separate confirmation is required before the next PC Manager click.');
     assert.equal(afterFirstClickApproval.steps[1].status, 'awaiting-confirmation');
     assert.equal(pcManagerControlActions, 1, 'Only the individually approved PC Manager click may execute; the next remains gated.');
+    const afterSecondApproval = await pcManagerClickFlow.execute(pcManagerPlan.id, pcManagerPlan.steps[1].id);
+    assert.equal(afterSecondApproval.status, 'awaiting-observer');
+    assert.equal(pcManagerControlActions, 1, 'Second sensitive click waits for its own Observer contact too.');
+    pcManagerClickFlow.recordObserverContact(pcManagerPlan.id, pcManagerPlan.steps[1].id);
+    assert.equal((await pcManagerClickFlow.execute(pcManagerPlan.id, pcManagerPlan.steps[1].id)).status, 'completed');
+    assert.equal(pcManagerControlActions, 2);
     const blocked = await skills.execute('file.read-selected', { path: path.join(root, '..', 'outside.txt') }, settings, controller.signal);
     assert.equal(blocked.verified, false);
     assert.equal(new SafeToolRegistry().validate('shell.exec', {}).tool, undefined);
@@ -408,6 +470,11 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
     assert.deepEqual(combinedBrowserPlan.steps.map((step) => step.toolId), ['browser.discover-profiles', 'browser.open-public']);
     assert.equal(combinedBrowserPlan.steps[1].input.url, 'https://youtube.com');
     assert.equal(combinedBrowserPlan.steps[0].input.browser, 'chrome');
+    assert.equal(combinedBrowserPlan.steps[0].input.select, true, 'Profile discovery must wait for selection when it feeds a later browser action.');
+    const browserListPlan = new WorkflowEngine(new SecurityEngine(), { execute: async () => ({ verified: true, message: 'Found 1 browser profile: Personal (Chrome).', data: { profiles: [{ profileId: 'Default', browser: 'chrome' }] } }) }, () => ({ browserAutomationEnabled: true }), () => {}).plan(new LocalIntentRouter().route('Show my browser profiles'), 'Show my browser profiles');
+    assert.equal(browserListPlan.steps[0].toolId, 'browser.discover-profiles');
+    assert.equal(browserListPlan.steps[0].input.select, undefined, 'A standalone profile-list request must return results without asking for selection.');
+    assert.ok(new SafeToolRegistry().validate('browser.discover-profiles', { browser: 'chrome', select: true }).tool, 'The explicit chained-task profile-selection flag must pass the registered tool schema.');
     const profileLifecycleCalls = [];
     const profileLifecycle = new WorkflowEngine(new SecurityEngine(), { execute: async (tool, input) => {
       profileLifecycleCalls.push({ tool, ...input });
@@ -421,7 +488,10 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
     assert.equal(waitingForProfile.originalRequest, 'Open Chrome and open YouTube');
     assert.equal(waitingForProfile.choices[0].label, 'Personal');
     const resumedProfileTask = await profileLifecycle.resume(profileTask.id, 'Default');
-    assert.equal(resumedProfileTask.status, 'completed');
+    assert.equal(resumedProfileTask.status, 'awaiting-observer', 'Launching a browser profile requires Observer contact before opening the public destination.');
+    profileLifecycle.recordObserverContact(profileTask.id, resumedProfileTask.steps[1].id);
+    const observedProfileTask = await profileLifecycle.execute(profileTask.id, resumedProfileTask.steps[1].id);
+    assert.equal(observedProfileTask.status, 'completed');
     assert.deepEqual(profileLifecycleCalls.map((call) => call.tool), ['browser.discover-profiles', 'browser.open-public']);
     assert.equal(profileLifecycleCalls[1].profileId, 'Default');
     const cancelProfileTask = profileLifecycle.plan(combinedBrowserIntent);
@@ -533,22 +603,14 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
     const multiPlan = multi.plan(new LocalIntentRouter().route('open calculator then open notepad'));
     assert.equal(multiPlan.steps.length, 2);
     assert.deepEqual(multiPlan.steps[1].dependsOn, [multiPlan.steps[0].id]);
-    let multiResult = await multi.execute(multiPlan.id);
-    while (multiResult.status === 'awaiting-confirmation') {
-      const approvedStep = multiResult.steps.find((step) => step.status === 'awaiting-confirmation');
-      multiResult = await multi.execute(multiPlan.id, approvedStep.id);
-    }
+    const multiResult = await executeApproved(multi, multiPlan.id);
     assert.equal(multiResult.status, 'completed');
     assert.deepEqual(multiCalls.map((item) => item.application), ['calculator', 'notepad']);
     const partial = new WorkflowEngine(new SecurityEngine(), {
       execute: async (_tool, input) => input.application === 'notepad' ? { verified: false, message: 'Notepad unavailable.' } : { verified: true, message: 'Calculator launched.' },
     }, () => ({ applicationControlEnabled: true }), () => {});
     const partialPlan = partial.plan(new LocalIntentRouter().route('open calculator then open notepad'));
-    let partialResult = await partial.execute(partialPlan.id);
-    while (partialResult.status === 'awaiting-confirmation') {
-      const approvedStep = partialResult.steps.find((step) => step.status === 'awaiting-confirmation');
-      partialResult = await partial.execute(partialPlan.id, approvedStep.id);
-    }
+    const partialResult = await executeApproved(partial, partialPlan.id);
     assert.equal(partialResult.status, 'partial');
     assert.equal(partial.get(partialPlan.id).state.completedActions.length, 1);
     assert.equal(partial.get(partialPlan.id).state.remainingActions.length, 0);
@@ -558,7 +620,8 @@ const { discoverBrowserProfiles, isSafeProfileId, matchBrowserProfiles } = requi
     }, () => ({ applicationControlEnabled: true }), () => {});
     const unverifiedPlan = unverified.plan(new LocalIntentRouter().route('open calculator then open notepad'));
     const unverifiedApproval = await unverified.execute(unverifiedPlan.id);
-    assert.equal(unverifiedApproval.status, 'awaiting-confirmation');
+    assert.equal(unverifiedApproval.status, 'awaiting-observer');
+    unverified.recordObserverContact(unverifiedPlan.id, unverifiedApproval.steps[0].id);
     assert.equal((await unverified.execute(unverifiedPlan.id, unverifiedApproval.steps[0].id)).status, 'partial');
     assert.equal(blockedFollowupCalls, 1);
     const cancelling = new WorkflowEngine(new SecurityEngine(), {

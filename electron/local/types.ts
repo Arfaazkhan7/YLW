@@ -67,6 +67,12 @@ export type PolicyDecision = {
   risk: ToolRisk;
 };
 
+export type PolicyContext = {
+  originalRequest?: string;
+  stepIndex?: number;
+  stepCount?: number;
+};
+
 export type ActivityRecord = {
   timestamp: number;
   action: string;

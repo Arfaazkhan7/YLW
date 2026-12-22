@@ -46,7 +46,11 @@ const { SettingsStore } = require('../dist-electron/settings.js');
       assert.equal(task.steps[0].input.application.toLowerCase(), item.application, `${item.request}: ${JSON.stringify(task.steps[0].input)}`);
       tasks.push({ title: task.title, step: task.steps[0].toolId, application: task.steps[0].input.application });
     }
-    const result = await workflows.execute((await planner.plan('Please open the Calculator app.')).id);
+    const executionTask = await planner.plan('Please open the Calculator app.');
+    let result = await workflows.execute(executionTask.id);
+    assert.equal(result.status, 'awaiting-confirmation', 'A visible application launch must not execute before approval and Observer contact.');
+    workflows.recordObserverContact(executionTask.id, result.steps[0].id, 'Smoke test supplied an explicit Observer contact receipt.');
+    result = await workflows.execute(executionTask.id, result.steps[0].id);
     assert.equal(result.status, 'completed', result.message);
     assert.match(result.message, /Goal verified/);
     console.log(JSON.stringify({ result: 'passed', integratedPlanningCases: cases.length, routedToExpectedApplication: tasks.length, applicationTargets: tasks.map((task) => task.application), meanPlanningLatencyMs: Math.round(latencies.reduce((sum, item) => sum + item, 0) / latencies.length), execution: 'Calculator window verified through native UI Automation', finalStatus: result.status }));

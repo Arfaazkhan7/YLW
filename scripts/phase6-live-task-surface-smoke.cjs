@@ -16,7 +16,10 @@ const { UiAutomationService } = require('../dist-electron/native/uia-service.js'
     const result = [];
     for (const window of candidates) {
       const controls = await automation.request({ id: `live-task-controls-${window.handle}`, operation: 'controls', handle: window.handle, maxElements: 200 });
-      result.push({ window: { handle: window.handle, title: window.title, process: window.process, bounds: window.bounds, foreground: window.foreground }, controls: controls.Ok && Array.isArray(controls.Data) ? controls.Data.map((control) => ({ name: control.name ?? control.Name, automationId: control.automationId ?? control.AutomationId, controlType: control.controlType ?? control.ControlType, bounds: control.bounds ?? control.Bounds, visible: control.visible ?? control.Visible, enabled: control.enabled ?? control.Enabled, scrollable: control.scrollable ?? control.Scrollable, invokable: control.invokable ?? control.Invokable })) : [], controlsError: controls.Ok ? undefined : controls.Message });
+      const records = controls.Ok && Array.isArray(controls.Data) ? controls.Data.filter((control) => control && typeof control === 'object') : [];
+      const labels = records.map((control) => String(control.name ?? control.Name ?? '')).join('\n').toLocaleLowerCase();
+      const types = records.map((control) => String(control.controlType ?? control.ControlType ?? '')).join(' ').toLocaleLowerCase();
+      result.push({ window: { bounds: window.bounds, foreground: window.foreground }, controlCount: records.length, chatComposerObserved: /message for ylw|tell ylw what you need/i.test(labels) || /edit/.test(types), settingsLabelObserved: /privacy & safety|ylw options/i.test(labels), controlsError: controls.Ok ? undefined : 'UI Automation controls could not be enumerated.' });
     }
     console.log(JSON.stringify({ result: candidates.length ? 'observed' : 'no-named-YLW-window', lastInputMonitorAvailable: true, windows: result }));
   } finally {

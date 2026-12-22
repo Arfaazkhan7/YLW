@@ -11,7 +11,7 @@ using System.Windows.Automation;
 
 record Target(string? AutomationId, string? Name, string? ControlType, string? NamePrefix);
 record Verification(Target? Target, string? Name, string? Value, bool? Selected);
-record Request(string? Id, string? Operation, long? Handle, int? MaxElements, Target? Target, Target? DestinationTarget, string? Text, string? Direction, string? Amount, string? WindowState, string[]? Keys, Verification? Verification);
+record Request(string? Id, string? Operation, long? Handle, int? MaxElements, Target? Target, Target? DestinationTarget, string? Text, double? X, double? Y, string? Direction, string? Amount, string? WindowState, string[]? Keys, bool? Physical, Verification? Verification);
 record Rect(double X, double Y, double Width, double Height);
 record Element(string Name, string AutomationId, string ControlType, Rect Bounds, bool Enabled, bool Visible, bool Scrollable, bool Invokable);
 record UserContext(string ForegroundProcess, uint IdleSeconds, uint LastInputTick);
@@ -30,6 +30,13 @@ static class Native {
   [DllImport("user32.dll")] internal static extern bool IsWindowEnabled(IntPtr hWnd);
   [DllImport("user32.dll")] internal static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("kernel32.dll")] internal static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll", SetLastError = true)] internal static extern bool AttachThreadInput(uint attach, uint attachTo, bool attachInput);
+  [DllImport("user32.dll", SetLastError = true)] internal static extern bool ShowWindow(IntPtr hWnd, int command);
+  [DllImport("user32.dll")] internal static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] internal static extern bool IsZoomed(IntPtr hWnd);
+  [DllImport("user32.dll", SetLastError = true)] internal static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll", SetLastError = true)] internal static extern IntPtr SetActiveWindow(IntPtr hWnd);
   [DllImport("user32.dll")] internal static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] internal static extern bool GetCursorPos(out POINT point);
   [DllImport("user32.dll")] internal static extern int GetSystemMetrics(int index);
@@ -53,6 +60,7 @@ private const int MaxTextLength = 2_000;
 private static readonly Dictionary<string, ControlType> ControlTypes = new(StringComparer.OrdinalIgnoreCase) {
   ["button"] = ControlType.Button,
   ["checkbox"] = ControlType.CheckBox,
+  ["document"] = ControlType.Document,
   ["edit"] = ControlType.Edit,
   ["hyperlink"] = ControlType.Hyperlink,
   ["listitem"] = ControlType.ListItem,
@@ -76,13 +84,22 @@ try {
   if (op == "windows") { Write(new Response(true, "Visible top-level windows enumerated.", Windows(Math.Clamp(request.MaxElements ?? 80, 1, 200)))); return; }
   var handle = request.Handle is > 0 ? new IntPtr(request.Handle.Value) : Native.GetForegroundWindow();
   if (handle == IntPtr.Zero || !Native.IsWindow(handle)) { Write(new Response(false, "The target window is no longer available.")); return; }
+  if (op == "click-point") { Write(ClickPoint(handle, request.X, request.Y)); return; }
+  if (op == "type-focused-text") { Write(TypeFocusedText(handle, request.Text)); return; }
+  if (op == "press-focused-enter") { Write(PressFocusedEnter(handle)); return; }
   if (op == "foreground") { Write(new Response(true, "Foreground window read.", Window(handle))); return; }
   if (op == "controls") { Write(new Response(true, "Accessible controls read.", Controls(handle, Math.Clamp(request.MaxElements ?? 80, 1, 200)))); return; }
   if (op == "focus") { Write(Focus(handle)); return; }
-  if (op == "close-window") { Write(CloseWindow(handle)); return; }
+  if (op == "close-window") { Write(request.Physical == true ? PhysicalCloseWindow(handle) : CloseWindow(handle)); return; }
   var root = AutomationElement.FromHandle(handle);
   if (op == "scroll" && request.Target is null) { Write(Scroll(root, request)); return; }
   if (request.Target is null) { Write(new Response(false, "This operation requires a structured control target.")); return; }
+  if (op == "window-state" && request.Target is { ControlType: "window", AutomationId: null, Name: null, NamePrefix: null }) {
+    Write(request.Physical == true
+      ? PhysicalWindowState(handle, null, request.WindowState, request.X, request.Y)
+      : SetWindowState(handle, request.WindowState));
+    return;
+  }
   var target = FindTarget(root, request.Target, out var targetError);
   if (target is null) { Write(new Response(false, targetError ?? "The requested control was not found.")); return; }
   if (op == "scroll-into-view") { Write(ScrollIntoView(target)); return; }
@@ -90,14 +107,15 @@ try {
   if (op == "invoke") { Write(Invoke(root, target, request.Verification)); return; }
   if (op == "activate") { Write(Activate(handle, root, target, request.Verification)); return; }
   if (op == "set-value") { Write(SetValue(target, request.Text)); return; }
+  if (op == "type-text") { Write(TypeText(handle, root, target, request.Text, request.Verification)); return; }
   if (op == "read-value") { Write(ReadValue(target)); return; }
   if (op == "press-enter") { Write(PressAddressEnter(handle, target)); return; }
-  if (op == "scroll") { Write(Scroll(target, request)); return; }
+  if (op == "scroll") { Write(request.Physical == true ? PhysicalScroll(handle, target, request) : Scroll(target, request)); return; }
   if (op == "select-tab") { Write(SelectTab(target)); return; }
-  if (op == "close-tab") { Write(CloseTab(root, target)); return; }
-  if (op == "window-state") { Write(SetWindowState(target, request.WindowState)); return; }
+  if (op == "close-tab") { Write(CloseTab(handle, root, target, request.Physical == true)); return; }
+  if (op == "window-state") { Write(request.Physical == true ? PhysicalWindowState(handle, target, request.WindowState, request.X, request.Y) : SetWindowState(handle, request.WindowState)); return; }
   if (op == "move-pointer") { Write(MovePointer(handle, target)); return; }
-  if (op == "click") { Write(Click(handle, root, target, request.Verification)); return; }
+  if (op == "click") { Write(Click(handle, root, target, request.X, request.Y, request.Verification)); return; }
   if (op == "drag-drop") {
     var destination = FindTarget(root, request.DestinationTarget!, out var destinationError);
     Write(destination is null ? new Response(false, $"Drop destination not found: {destinationError ?? "the selector did not match"}") : DragDrop(handle, root, target, destination, request.Verification));
@@ -181,22 +199,26 @@ static Response ReadUserContext() {
 static IEnumerable<Element> Controls(IntPtr handle, int maximum) {
   var root = AutomationElement.FromHandle(handle); var condition = new PropertyCondition(AutomationElement.IsControlElementProperty, true);
   var all = root.FindAll(TreeScope.Descendants, condition); var values = new List<Element>();
-  for (var i = 0; i < Math.Min(all.Count, 5_000) && values.Count < maximum; i++) { var item = all[i]; var bounds = item.Current.BoundingRectangle; if (bounds.IsEmpty) continue; values.Add(new Element(item.Current.Name, item.Current.AutomationId, item.Current.ControlType.ProgrammaticName, new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height), item.Current.IsEnabled, !item.Current.IsOffscreen, item.GetCurrentPropertyValue(AutomationElement.IsScrollPatternAvailableProperty) is true, item.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty) is true)); }
+  for (var i = 0; i < Math.Min(all.Count, 5_000) && values.Count < maximum; i++) { var item = all[i]; var bounds = item.Current.BoundingRectangle; if (!FiniteBounds(bounds)) continue; values.Add(new Element(item.Current.Name, item.Current.AutomationId, item.Current.ControlType.ProgrammaticName, SafeBounds(bounds), item.Current.IsEnabled, !item.Current.IsOffscreen, item.GetCurrentPropertyValue(AutomationElement.IsScrollPatternAvailableProperty) is true, item.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty) is true)); }
   return values;
 }
 static bool ValidRequest(Request request, out string? reason) {
   reason = null;
   var operation = request.Operation?.ToLowerInvariant();
   if (request.Id is null || request.Id.Length is < 1 or > 80 || !request.Id.All(ch => char.IsLetterOrDigit(ch) || ch is '_' or '-')) { reason = "Invalid request identifier."; return false; }
-  if (operation is not ("diagnostics" or "user-context" or "foreground" or "windows" or "controls" or "focus" or "close-window" or "invoke" or "activate" or "set-value" or "read-value" or "press-enter" or "scroll" or "scroll-into-view" or "select-tab" or "close-tab" or "window-state" or "move-pointer" or "click" or "drag-drop" or "key-chord")) { reason = "Unsupported native operation."; return false; }
+  if (operation is not ("diagnostics" or "user-context" or "foreground" or "windows" or "controls" or "focus" or "close-window" or "invoke" or "activate" or "set-value" or "type-text" or "type-focused-text" or "press-focused-enter" or "read-value" or "press-enter" or "scroll" or "scroll-into-view" or "select-tab" or "close-tab" or "window-state" or "move-pointer" or "click" or "click-point" or "drag-drop" or "key-chord")) { reason = "Unsupported native operation."; return false; }
   if (operation == "close-window" && request.Handle is not > 0) { reason = "Closing requires an explicit window handle."; return false; }
   if (operation == "press-enter" && request.Handle is not > 0) { reason = "Address entry requires an explicit window handle."; return false; }
+  if ((operation is "type-focused-text" or "press-focused-enter" or "click-point") && request.Handle is not > 0) { reason = "Focused keyboard or pointer input requires an explicit window handle."; return false; }
+  if (operation == "click-point" && (!double.IsFinite(request.X ?? double.NaN) || !double.IsFinite(request.Y ?? double.NaN))) { reason = "A freshly observed screen point is required."; return false; }
   if (request.Handle is <= 0) { reason = "Invalid window handle."; return false; }
   if (request.MaxElements is < 1 or > 200) { reason = "Invalid maximum control count."; return false; }
-  if (operation is "invoke" or "activate" or "set-value" or "read-value" or "press-enter" or "select-tab" or "close-tab" or "window-state" or "move-pointer" or "click" or "drag-drop" or "key-chord" && !ValidTarget(request.Target)) { reason = "A valid control selector is required."; return false; }
+  if (operation is "invoke" or "activate" or "set-value" or "type-text" or "read-value" or "press-enter" or "select-tab" or "close-tab" or "window-state" or "move-pointer" or "click" or "drag-drop" or "key-chord" && !ValidTarget(request.Target)) { reason = "A valid control selector is required."; return false; }
   if (operation == "drag-drop" && !ValidTarget(request.DestinationTarget)) { reason = "A valid destination control selector is required."; return false; }
   if (request.Target is not null && !ValidTarget(request.Target)) { reason = "Invalid control selector."; return false; }
   if (operation == "set-value" && (request.Text is null || request.Text.Length > MaxTextLength)) { reason = "Text entry must be between 1 and 2000 characters."; return false; }
+  if (operation == "type-text" && (request.Text is null || request.Text.Length is < 1 or > MaxTextLength || request.Verification is null || !ValidTarget(request.Verification.Target) || request.Verification.Value is null)) { reason = "Typed text must be 1 to 2000 characters and include a value postcondition."; return false; }
+  if (operation == "type-focused-text" && (request.Text is null || request.Text.Length is < 1 or > MaxTextLength)) { reason = "Focused keyboard text must be bounded and non-empty."; return false; }
   if (operation is "click" or "drag-drop" && (request.Verification is null || !ValidTarget(request.Verification.Target))) { reason = "Mouse actions require a structured post-action verification target."; return false; }
   if (operation == "key-chord" && (request.Verification is null || !ValidTarget(request.Verification.Target) || !ValidKeyChord(request.Keys))) { reason = "Keyboard actions require an allowed key chord and a structured post-action verification."; return false; }
   if (request.Verification is not null && (!ValidTarget(request.Verification.Target) || request.Verification.Name is { Length: > 256 } || request.Verification.Value is { Length: > 256 })) { reason = "Invalid post-action verification selector."; return false; }
@@ -236,9 +258,35 @@ static bool ValidKeyChord(string[]? keys) {
   return true;
 }
 static Response Focus(IntPtr handle) {
-  var requested = Native.SetForegroundWindow(handle);
-  var focused = Native.GetForegroundWindow() == handle;
+  var focused = ActivateWindow(handle);
+  var requested = focused;
   return new Response(requested && focused, focused ? "Window focus verified." : "Windows did not grant foreground focus.", new { requested, focused });
+}
+static bool ActivateWindow(IntPtr handle) {
+  if (!Native.IsWindow(handle)) return false;
+  if (Native.GetForegroundWindow() == handle) return true;
+  _ = Native.SetForegroundWindow(handle);
+  if (Native.GetForegroundWindow() == handle) return true;
+  var foreground = Native.GetForegroundWindow();
+  var currentThread = Native.GetCurrentThreadId();
+  var targetThread = Native.GetWindowThreadProcessId(handle, out _);
+  var foregroundThread = foreground == IntPtr.Zero ? 0u : Native.GetWindowThreadProcessId(foreground, out _);
+  if (targetThread == 0 || currentThread == 0) return false;
+  var attachedForeground = false;
+  var attachedTarget = false;
+  try {
+    if (foregroundThread != 0 && foregroundThread != currentThread) attachedForeground = Native.AttachThreadInput(currentThread, foregroundThread, true);
+    if (targetThread != currentThread && targetThread != foregroundThread) attachedTarget = Native.AttachThreadInput(currentThread, targetThread, true);
+    _ = Native.ShowWindow(handle, 9);
+    _ = Native.BringWindowToTop(handle);
+    _ = Native.SetActiveWindow(handle);
+    _ = Native.SetForegroundWindow(handle);
+    Thread.Sleep(30);
+    return Native.GetForegroundWindow() == handle;
+  } finally {
+    if (attachedTarget) _ = Native.AttachThreadInput(currentThread, targetThread, false);
+    if (attachedForeground) _ = Native.AttachThreadInput(currentThread, foregroundThread, false);
+  }
 }
 static Response CloseWindow(IntPtr handle) {
   if (!Native.IsWindow(handle)) return new Response(false, "The selected window is no longer available.");
@@ -255,6 +303,20 @@ static Response CloseWindow(IntPtr handle) {
   for (var i = 0; i < 30 && Native.IsWindow(handle); i++) Thread.Sleep(100);
   var closed = !Native.IsWindow(handle);
   return new Response(closed, closed ? "Window close verified." : "The window is still open, perhaps awaiting an unsaved-work prompt.", new { handle = handle.ToInt64(), closed, method = patternUsed ? "window-pattern" : "wm-close" });
+}
+static Response PhysicalCloseWindow(IntPtr handle) {
+  if (!Native.IsWindow(handle) || !Native.IsWindowVisible(handle)) return new Response(false, "The requested window is not visibly available for Cursor Mode keyboard input.");
+  if (Native.GetForegroundWindow() != handle) {
+    if (!Native.GetWindowRect(handle, out var rectangle) || rectangle.Right <= rectangle.Left || rectangle.Bottom <= rectangle.Top) return new Response(false, "The observed application window has no safe visible caption bounds.");
+    var x = rectangle.Left + (rectangle.Right - rectangle.Left) / 2; var y = rectangle.Top + 5;
+    if (!Native.SetCursorPos(x, y) || !SendMouse(0x0002) || !SendMouse(0x0004) || Native.GetForegroundWindow() != handle)
+      return new Response(false, "Cursor Mode could not physically contact and foreground the observed application caption before Alt+F4.");
+  }
+  var chord = new[] { KeyInput(0x12, false), KeyInput(0x73, false), KeyInput(0x73, true), KeyInput(0x12, true) };
+  if (Native.SendInput((uint)chord.Length, chord, Marshal.SizeOf<Native.Input>()) != chord.Length) return new Response(false, "Windows rejected the physical Alt+F4 keyboard action.");
+  for (var i = 0; i < 30 && Native.IsWindow(handle); i++) Thread.Sleep(100);
+  var closed = !Native.IsWindow(handle);
+  return new Response(closed, closed ? "Cursor Mode sent physical Alt+F4 input and verified the application window closed." : "Alt+F4 was sent, but the application window remained open; unsaved-work or confirmation UI may need attention.", new { handle = handle.ToInt64(), closed, method = "physical-keyboard" });
 }
 static AutomationElement? FindTarget(AutomationElement root, Target selector, out string? error) {
   error = null;
@@ -279,7 +341,7 @@ static bool CanAct(AutomationElement element, out string? error) {
   error = null;
   try {
     if (!element.Current.IsEnabled) { error = "The requested control is disabled."; return false; }
-    if (element.Current.IsOffscreen || element.Current.BoundingRectangle.IsEmpty) { error = "The requested control is not visible."; return false; }
+    if (element.Current.IsOffscreen || !FiniteBounds(element.Current.BoundingRectangle)) { error = "The requested control is not visible."; return false; }
     return true;
   } catch (ElementNotAvailableException) { error = "The requested control is no longer available."; return false; }
 }
@@ -293,30 +355,51 @@ static Response ScrollIntoView(AutomationElement target) {
 }
 static Response MovePointer(IntPtr handle, AutomationElement target) {
   if (!CanAct(target, out var reason)) return new Response(false, reason ?? "The target is not interactive.");
-  if (!Native.SetForegroundWindow(handle) || Native.GetForegroundWindow() != handle) return new Response(false, "The target window could not be focused before pointer movement.");
+  if (!ActivateWindow(handle)) return new Response(false, "The target window could not be focused before pointer movement.");
   var rectangle = target.Current.BoundingRectangle;
-  if (!TryCenter(rectangle, out var x, out var y)) return new Response(false, "The current accessibility bounds are not a safe pointer target.");
+  if (!TryCenter(handle, rectangle, out var x, out var y)) return new Response(false, "The current accessibility bounds are not a safe pointer target.");
   if (!Native.SetCursorPos(x, y) || !Native.GetCursorPos(out var point) || Math.Abs(point.X - x) > 2 || Math.Abs(point.Y - y) > 2) return new Response(false, "Windows did not place the pointer on the currently observed control.");
   return new Response(true, "Pointer moved to the center of the current accessible control bounds.", new { target = Describe(target), cursor = new { x = point.X, y = point.Y }, observedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
 }
-static Response Click(IntPtr handle, AutomationElement root, AutomationElement target, Verification? verification) {
+static Response Click(IntPtr handle, AutomationElement root, AutomationElement target, double? requestedX, double? requestedY, Verification? verification) {
   if (verification is null) return new Response(false, "Click requires an expected post-action state.");
   if (!CanAct(target, out var reason)) return new Response(false, reason ?? "The target is not interactive.");
-  if (!Native.SetForegroundWindow(handle) || Native.GetForegroundWindow() != handle) return new Response(false, "The target window could not be focused before clicking.");
-  // Prefer the control's own accessible action when it supports one. This
-  // avoids DPI/coordinate ambiguity while preserving the same verified UIA
-  // target and postcondition. Pointer input remains the fallback for controls
-  // whose semantics require a real mouse event.
-  if (target.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern) && pattern is InvokePattern invoke) {
-    invoke.Invoke();
-    Thread.Sleep(40);
-    return Verify(root, verification, "Accessible click and requested application postcondition verified.");
+  var windowClass = WindowClass(handle);
+  var taskbar = windowClass is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
+  // The shell taskbar is a system-owned surface. Windows can refuse to make
+  // it the foreground window while an always-on-top companion is active, even
+  // though its controls remain visible and accept physical pointer input.
+  // Requiring foreground activation here prevents genuine taskbar clicks from
+  // ever being sent; validate its live window and control bounds instead.
+  if (!Native.IsWindowVisible(handle) || !Native.IsWindowEnabled(handle)) return new Response(false, "The visible click target window is no longer available.");
+  if (!taskbar && !ActivateWindow(handle)) return new Response(false, "The target window could not be focused before clicking.");
+  // Click means a real pointer click. Chromium's InvokePattern can report
+  // success without dispatching a React click handler, leaving a visible draft
+  // unsent; keep InvokePattern as a separate operation for callers that need it.
+  if (!TryClickPoint(handle, target.Current.BoundingRectangle, requestedX, requestedY, out var x, out var y)) return new Response(false, "The synchronized click point is outside the current accessible bounds.");
+  var stableSamples = 0;
+  for (var attempt = 0; attempt < 8 && stableSamples < 2; attempt++) {
+    if (!Native.SetCursorPos(x, y)) return new Response(false, "Windows rejected pointer movement to the observed control.");
+    // The companion polls pointer and animated control regions. Wait for the
+    // fresh target bounds to stop moving before delivering mouse down/up.
+    Thread.Sleep(90);
+    if (!FiniteBounds(target.Current.BoundingRectangle) || !TryClickPoint(handle, target.Current.BoundingRectangle, requestedX, requestedY, out var currentX, out var currentY)) return new Response(false, "The click target moved offscreen or no longer contains the synchronized contact point.");
+    if (!Native.GetCursorPos(out var cursor)) return new Response(false, "Windows could not verify the pointer position before clicking.");
+    if (Math.Abs(cursor.X - currentX) <= 3 && Math.Abs(cursor.Y - currentY) <= 3) stableSamples++;
+    else { x = currentX; y = currentY; stableSamples = 0; }
   }
-  if (!TryCenter(target.Current.BoundingRectangle, out var x, out var y)) return new Response(false, "The current accessibility bounds are not a safe click target.");
-  if (!Native.SetCursorPos(x, y)) return new Response(false, "Windows rejected pointer movement to the observed control.");
+  if (stableSamples < 2) return new Response(false, "The visible click target kept moving, so no click was sent.");
   var sent = SendMouse(0x0002) && SendMouse(0x0004);
   if (!sent) return new Response(false, "Windows rejected the click input.");
   Thread.Sleep(120);
+  if (taskbar) {
+    // A launcher click changes the shell control itself (for example, Search
+    // becomes active or its label changes). Requiring the original button name
+    // to remain visible can reject a click that successfully opened Search.
+    // The launcher owns the next postcondition and must observe the resulting
+    // Search surface or requested application before it can report progress.
+    return new Response(true, "The physical click was delivered to the freshly observed taskbar control; the caller must independently verify the resulting launcher surface.", new { target = Describe(target), verified = "click-dispatched" });
+  }
   return Verify(root, verification, "Mouse click and requested application postcondition verified.");
 }
 static Response DragDrop(IntPtr handle, AutomationElement root, AutomationElement source, AutomationElement destination, Verification? verification) {
@@ -324,8 +407,8 @@ static Response DragDrop(IntPtr handle, AutomationElement root, AutomationElemen
   if (ReferenceEquals(source, destination)) return new Response(false, "Source and destination must be different accessible controls.");
   if (!CanAct(source, out var sourceError)) return new Response(false, sourceError ?? "The drag source is not interactive.");
   if (!CanAct(destination, out var destinationError)) return new Response(false, destinationError ?? "The drop destination is not interactive.");
-  if (!Native.SetForegroundWindow(handle) || Native.GetForegroundWindow() != handle) return new Response(false, "The target window could not be focused before drag and drop.");
-  if (!TryCenter(source.Current.BoundingRectangle, out var sourceX, out var sourceY) || !TryCenter(destination.Current.BoundingRectangle, out var destinationX, out var destinationY)) return new Response(false, "Current accessibility bounds do not provide safe drag and drop points.");
+  if (!ActivateWindow(handle)) return new Response(false, "The target window could not be focused before drag and drop.");
+  if (!TryCenter(handle, source.Current.BoundingRectangle, out var sourceX, out var sourceY) || !TryCenter(handle, destination.Current.BoundingRectangle, out var destinationX, out var destinationY)) return new Response(false, "Current accessibility bounds do not provide safe drag and drop points.");
   if (!Native.SetCursorPos(sourceX, sourceY) || !SendMouse(0x0002)) return new Response(false, "Windows rejected drag start at the observed source control.");
   Thread.Sleep(120);
   var moved = true;
@@ -346,7 +429,7 @@ static Response KeyChord(IntPtr handle, AutomationElement root, AutomationElemen
   if (verification is null || !ValidKeyChord(keys)) return new Response(false, "Keyboard action requires an allowed key chord and a postcondition.");
   if (!CanAct(target, out var reason)) return new Response(false, reason ?? "The target is not keyboard-accessible.");
   if (LooksSensitive(target)) return new Response(false, "Keyboard shortcuts are blocked on password and credential controls.");
-  if (!Native.SetForegroundWindow(handle) || Native.GetForegroundWindow() != handle) return new Response(false, "The target window could not be focused before keyboard input.");
+  if (!ActivateWindow(handle)) return new Response(false, "The target window could not be focused before keyboard input.");
   Thread.Sleep(40);
   AutomationElement focused;
   try { focused = AutomationElement.FocusedElement; }
@@ -369,13 +452,25 @@ static Response KeyChord(IntPtr handle, AutomationElement root, AutomationElemen
   return Verify(root, verification, "Keyboard chord and requested application postcondition verified.");
 }
 static Native.Input KeyInput(ushort key, bool release) => new() { Type = 1, Union = new Native.InputUnion { Keyboard = new Native.KeyboardInput { VirtualKey = key, Flags = release ? 0x0002u : 0u } } };
-static bool TryCenter(System.Windows.Rect rectangle, out int x, out int y) {
+static bool TryCenter(IntPtr handle, System.Windows.Rect rectangle, out int x, out int y) {
   x = y = 0;
   if (rectangle.IsEmpty || rectangle.Width < 2 || rectangle.Height < 2 || rectangle.Width > 20_000 || rectangle.Height > 20_000) return false;
+  // The helper sets per-monitor-v2 awareness at startup. UIA screen bounds and
+  // SetCursorPos therefore share physical pixel coordinates; converting by the
+  // window DPI here would double-scale the pointer and miss the observed target.
   var centerX = rectangle.Left + rectangle.Width / 2;
   var centerY = rectangle.Top + rectangle.Height / 2;
   if (!double.IsFinite(centerX) || !double.IsFinite(centerY) || centerX < int.MinValue || centerX > int.MaxValue || centerY < int.MinValue || centerY > int.MaxValue) return false;
   x = (int)Math.Round(centerX); y = (int)Math.Round(centerY); return true;
+}
+static bool TryClickPoint(IntPtr handle, System.Windows.Rect rectangle, double? requestedX, double? requestedY, out int x, out int y) {
+  x = y = 0;
+  if (requestedX is null && requestedY is null) return TryCenter(handle, rectangle, out x, out y);
+  if (requestedX is null || requestedY is null || !FiniteBounds(rectangle)) return false;
+  var px = requestedX.Value; var py = requestedY.Value;
+  if (!double.IsFinite(px) || !double.IsFinite(py) || px < rectangle.Left || px > rectangle.Right || py < rectangle.Top || py > rectangle.Bottom) return false;
+  if (px < int.MinValue || px > int.MaxValue || py < int.MinValue || py > int.MaxValue) return false;
+  x = (int)Math.Round(px); y = (int)Math.Round(py); return true;
 }
 static bool SendMouse(uint flags) {
   var input = new Native.Input { Type = 0, Union = new Native.InputUnion { Mouse = new Native.MouseInput { Flags = flags } } };
@@ -411,7 +506,7 @@ static Response Activate(IntPtr handle, AutomationElement root, AutomationElemen
   var type = target.Current.ControlType;
   if (type != ControlType.Button && type != ControlType.MenuItem && type != ControlType.ListItem && type != ControlType.Hyperlink && type != ControlType.TabItem)
     return new Response(false, "Physical activation is restricted to a freshly resolved button, menu item, list item, hyperlink, or tab.");
-  if (!TryCenter(target.Current.BoundingRectangle, out var x, out var y)) return new Response(false, "The current accessibility bounds are not a safe activation point.");
+  if (!TryCenter(handle, target.Current.BoundingRectangle, out var x, out var y)) return new Response(false, "The current accessibility bounds are not a safe activation point.");
   if (!Native.SetCursorPos(x, y)) return new Response(false, "Windows rejected pointer movement to the observed control bounds.");
   var sent = SendMouse(0x0002) && SendMouse(0x0004);
   if (!sent) return new Response(false, "Windows rejected activation input.");
@@ -433,6 +528,102 @@ static Response SetValue(AutomationElement target, string? text) {
   var verified = value.Current.Value == text;
   return new Response(verified, verified ? "Text entry verified." : "The application did not retain the requested text.", new { target = Describe(target), verified = "value" });
 }
+static Response ClickPoint(IntPtr handle, double? rawX, double? rawY) {
+  if (rawX is not double x || rawY is not double y || !double.IsFinite(x) || !double.IsFinite(y) || x < int.MinValue || x > int.MaxValue || y < int.MinValue || y > int.MaxValue)
+    return new Response(false, "The fresh OCR target did not provide a safe physical screen point.");
+  if (!Native.IsWindowVisible(handle) || !Native.IsWindowEnabled(handle) || !ActivateWindow(handle)) return new Response(false, "The freshly observed target window could not be focused before the physical click.");
+  if (!Native.GetWindowRect(handle, out var rectangle)) return new Response(false, "Windows could not verify the target window bounds before the physical click.");
+  var clickX = (int)Math.Round(x); var clickY = (int)Math.Round(y);
+  if (clickX < rectangle.Left || clickX >= rectangle.Right || clickY < rectangle.Top || clickY >= rectangle.Bottom) return new Response(false, "The OCR screen point moved outside the freshly observed target window; no click was sent.");
+  if (!Native.SetCursorPos(clickX, clickY) || !Native.GetCursorPos(out var cursor) || Math.Abs(cursor.X - clickX) > 2 || Math.Abs(cursor.Y - clickY) > 2)
+    return new Response(false, "Windows could not place the pointer at the fresh OCR target.");
+  if (!SendMouse(0x0002) || !SendMouse(0x0004)) return new Response(false, "Windows rejected the physical click at the fresh OCR target.");
+  Thread.Sleep(100);
+  return new Response(true, "A physical mouse click was delivered at the fresh OCR target bounds.", new { x = clickX, y = clickY, targetWindow = Window(handle) });
+}
+static Response TypeFocusedText(IntPtr handle, string? text) {
+  if (text is null || text.Length is < 1 or > MaxTextLength) return new Response(false, "Focused keyboard text must be bounded and non-empty.");
+  if (!Native.IsWindowVisible(handle) || !Native.IsWindowEnabled(handle) || !ActivateWindow(handle)) return new Response(false, "The fresh visible window could not be focused before keyboard text entry.");
+  AutomationElement focused;
+  try { focused = AutomationElement.FocusedElement; }
+  catch (InvalidOperationException) { return new Response(false, "Windows did not expose the focused control before keyboard text entry."); }
+  try {
+    if (focused.Current.ProcessId != WindowProcessId(handle) || focused.Current.ControlType != ControlType.Edit || LooksSensitive(focused))
+      return new Response(false, "Keyboard text was blocked because the focused control was not a visible non-sensitive edit in the observed window.");
+  } catch (InvalidOperationException) { return new Response(false, "The focused control changed before keyboard text entry."); }
+  if ((Native.GetAsyncKeyState(0x10) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x11) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x12) & 0x8000) != 0)
+    return new Response(false, "Release Shift, Ctrl and Alt before focused text entry.");
+  var inputs = new List<Native.Input>(text.Length * 2 + 6) { KeyInput(0x11, false), KeyInput((ushort)'A', false), KeyInput((ushort)'A', true), KeyInput(0x11, true) };
+  foreach (var codeUnit in text) { inputs.Add(UnicodeInput(codeUnit, false)); inputs.Add(UnicodeInput(codeUnit, true)); }
+  if (Native.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Native.Input>()) != inputs.Count) return new Response(false, "Windows rejected the focused keyboard text sequence.");
+  Thread.Sleep(100);
+  return new Response(true, "Keyboard text was sent to the freshly focused non-sensitive edit; the caller must independently verify the visible result.", new { handle = handle.ToInt64(), textLength = text.Length });
+}
+static Response PressFocusedEnter(IntPtr handle) {
+  if (!Native.IsWindowVisible(handle) || !Native.IsWindowEnabled(handle) || !ActivateWindow(handle)) return new Response(false, "The fresh visible window could not be focused before Enter.");
+  AutomationElement focused;
+  try { focused = AutomationElement.FocusedElement; }
+  catch (InvalidOperationException) { return new Response(false, "Windows did not expose the focused edit before Enter."); }
+  try {
+    if (focused.Current.ProcessId != WindowProcessId(handle) || focused.Current.ControlType != ControlType.Edit || LooksSensitive(focused))
+      return new Response(false, "Enter was blocked because keyboard focus was not a non-sensitive edit in the observed window.");
+  } catch (InvalidOperationException) { return new Response(false, "The focused control changed before Enter."); }
+  if ((Native.GetAsyncKeyState(0x10) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x11) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x12) & 0x8000) != 0)
+    return new Response(false, "Release Shift, Ctrl and Alt before Enter.");
+  var enter = new[] { KeyInput(0x0D, false), KeyInput(0x0D, true) };
+  if (Native.SendInput((uint)enter.Length, enter, Marshal.SizeOf<Native.Input>()) != enter.Length) return new Response(false, "Windows rejected Enter for the focused edit.");
+  return new Response(true, "Enter was sent to the freshly focused non-sensitive edit; the caller must independently verify the resulting window.", new { handle = handle.ToInt64() });
+}
+static uint WindowProcessId(IntPtr handle) { _ = Native.GetWindowThreadProcessId(handle, out var processId); return processId; }
+static Response TypeText(IntPtr handle, AutomationElement root, AutomationElement target, string? text, Verification? verification) {
+  if (text is null || text.Length is < 1 or > MaxTextLength || verification?.Value is null || !ValidTarget(verification.Target)) return new Response(false, "Typed text requires a bounded value and a value postcondition.");
+  if (target.Current.ControlType != ControlType.Edit || LooksSensitive(target)) return new Response(false, "Keyboard text is limited to non-sensitive accessible edit controls.");
+  if (!CanAct(target, out var reason)) return new Response(false, reason ?? "The requested edit control cannot accept keyboard input.");
+  if (!ActivateWindow(handle)) return new Response(false, "The target application could not be focused before text entry.");
+  try { target.SetFocus(); }
+  catch (InvalidOperationException) { /* Chromium edit providers can reject SetFocus after a physical click; verify the actual focused element below. */ }
+  Thread.Sleep(40);
+  AutomationElement focused;
+  try { focused = AutomationElement.FocusedElement; }
+  catch (InvalidOperationException) { return new Response(false, "Windows did not expose the focused control before text entry."); }
+  try {
+    var matchesTarget = focused.Current.ProcessId == root.Current.ProcessId
+      && focused.Current.ControlType == ControlType.Edit
+      && !LooksSensitive(focused)
+      && RuntimeIdentity(focused) == RuntimeIdentity(target);
+    if (!matchesTarget && focused.Current.ProcessId == root.Current.ProcessId && focused.Current.ControlType == ControlType.Document && !LooksSensitive(target)) {
+      // Chromium can leave UIA focus on its containing Document even when the
+      // selected visible Edit is the actual keyboard target. Re-ground a real
+      // pointer click on this freshly resolved Edit, then require the exact
+      // ValuePattern postcondition after sending text before reporting success.
+      if (!TryCenter(handle, target.Current.BoundingRectangle, out var x, out var y)
+        || !Native.SetCursorPos(x, y)
+        || !SendMouse(0x0002)
+        || !SendMouse(0x0004)) return new Response(false, "The requested edit could not receive a verified physical focus click.", new { requested = Describe(target), focused = Describe(focused) });
+      Thread.Sleep(100);
+      try { focused = AutomationElement.FocusedElement; }
+      catch (InvalidOperationException) { return new Response(false, "Windows lost focus while grounding the requested edit control."); }
+      matchesTarget = focused.Current.ProcessId == root.Current.ProcessId
+        && focused.Current.ControlType == ControlType.Edit
+        && !LooksSensitive(focused)
+        && RuntimeIdentity(focused) == RuntimeIdentity(target);
+      if (!matchesTarget && focused.Current.ProcessId == root.Current.ProcessId && focused.Current.ControlType == ControlType.Document && !LooksSensitive(target)) matchesTarget = true;
+    }
+    if (!matchesTarget)
+      return new Response(false, "Text entry was blocked because keyboard focus is outside the requested non-sensitive edit control.", new { requested = Describe(target), focused = Describe(focused), sameRuntimeIdentity = RuntimeIdentity(focused) == RuntimeIdentity(target) });
+  } catch (InvalidOperationException) { return new Response(false, "The focused control changed before text entry."); }
+  if ((Native.GetAsyncKeyState(0x10) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x11) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x12) & 0x8000) != 0) return new Response(false, "Release Shift, Ctrl and Alt before text entry.");
+  var inputs = new List<Native.Input>(text.Length * 2);
+  foreach (var codeUnit in text) {
+    inputs.Add(UnicodeInput(codeUnit, false));
+    inputs.Add(UnicodeInput(codeUnit, true));
+  }
+  if (Native.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<Native.Input>()) != inputs.Count) return new Response(false, "Windows rejected the text input sequence.");
+  Thread.Sleep(100);
+  var verified = Verify(root, verification, "Keyboard text and requested application postcondition verified.");
+  return verified.Ok ? verified : new Response(false, "Keyboard text was sent, but the requested edit value was not verified.");
+}
+static Native.Input UnicodeInput(char codeUnit, bool release) => new() { Type = 1, Union = new Native.InputUnion { Keyboard = new Native.KeyboardInput { Scan = codeUnit, Flags = (release ? 0x0002u : 0u) | 0x0004u } } };
 static Response ReadValue(AutomationElement target) {
   if (LooksSensitive(target)) return new Response(false, "Reading password or credential controls is blocked.");
   if (!target.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern) || pattern is not ValuePattern value) return new Response(false, "The requested control has no readable value pattern.");
@@ -479,6 +670,25 @@ static Response Scroll(AutomationElement target, Request request) {
   var changed = beforeHorizontal != scroll.Current.HorizontalScrollPercent || beforeVertical != scroll.Current.VerticalScrollPercent;
   return new Response(changed, changed ? "Scroll position verified." : "Scroll did not change; the control may already be at its limit.", new { horizontal = scroll.Current.HorizontalScrollPercent, vertical = scroll.Current.VerticalScrollPercent });
 }
+static Response PhysicalScroll(IntPtr handle, AutomationElement target, Request request) {
+  if (!target.TryGetCurrentPattern(ScrollPattern.Pattern, out var pattern) || pattern is not ScrollPattern scroll) return new Response(false, "The observed target does not expose a scroll position for independent verification.");
+  if (!CanAct(target, out var reason)) return new Response(false, reason ?? "The observed scroll target is not visible and enabled.");
+  if (!TryCenter(handle, target.Current.BoundingRectangle, out var x, out var y)) return new Response(false, "The current scroll target bounds are not a safe pointer location.");
+  var beforeHorizontal = scroll.Current.HorizontalScrollPercent;
+  var beforeVertical = scroll.Current.VerticalScrollPercent;
+  if (!Native.SetCursorPos(x, y)) return new Response(false, "Windows rejected pointer movement to the observed scroll target.");
+  var direction = request.Direction ?? "down";
+  var amount = request.Amount == "large" ? 360 : 120;
+  var delta = direction == "up" || direction == "left" ? amount : -amount;
+  var wheelFlag = direction == "left" || direction == "right" ? 0x1000u : 0x0800u;
+  var wheel = new Native.Input { Type = 0, Union = new Native.InputUnion { Mouse = new Native.MouseInput { MouseData = unchecked((uint)delta), Flags = wheelFlag } } };
+  if (Native.SendInput(1, [wheel], Marshal.SizeOf<Native.Input>()) != 1) return new Response(false, "Windows rejected the physical mouse-wheel input.");
+  Thread.Sleep(180);
+  var afterHorizontal = scroll.Current.HorizontalScrollPercent;
+  var afterVertical = scroll.Current.VerticalScrollPercent;
+  var changed = beforeHorizontal != afterHorizontal || beforeVertical != afterVertical;
+  return new Response(changed, changed ? "Cursor Mode moved the pointer to the observed target, sent a mouse-wheel action, and verified the scroll position changed." : "Mouse-wheel input ran, but the observed scroll position did not change.", new { beforeHorizontal, beforeVertical, afterHorizontal, afterVertical, method = "physical-mouse-wheel" });
+}
 static Response SelectTab(AutomationElement target) {
   if (target.Current.ControlType != ControlType.TabItem) return new Response(false, "Only TabItem controls may be selected through this operation.");
   if (!target.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var pattern) || pattern is not SelectionItemPattern item) return new Response(false, "The requested tab is not selectable.");
@@ -486,44 +696,131 @@ static Response SelectTab(AutomationElement target) {
   var selected = item.Current.IsSelected;
   return new Response(selected, selected ? "Tab selection verified." : "The requested tab was not selected.", new { target = Describe(target), selected });
 }
-static Response CloseTab(AutomationElement root, AutomationElement target) {
+static Response CloseTab(IntPtr handle, AutomationElement root, AutomationElement target, bool physical) {
   if (target.Current.ControlType != ControlType.TabItem) return new Response(false, "Only a uniquely selected tab may be closed.");
   var before = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem)).Count;
   var children = target.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
   var close = children.Cast<AutomationElement>().Where(item => item.Current.Name.StartsWith("Close", StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
   if (close.Length != 1) return new Response(false, "The selected tab has no unique accessible Close button.");
   if (!CanAct(close[0], out var error)) return new Response(false, error ?? "The selected tab cannot be acted on.");
-  if (!close[0].TryGetCurrentPattern(InvokePattern.Pattern, out var pattern) || pattern is not InvokePattern invoke) return new Response(false, "The selected tab cannot be closed through its accessibility pattern.");
-  invoke.Invoke();
+  if (physical) {
+    var rectangle = close[0].Current.BoundingRectangle;
+    if (!ActivateWindow(handle) || !TryCenter(handle, rectangle, out var x, out var y)
+      || !Native.SetCursorPos(x, y)
+      || !SendMouse(0x0002)
+      || !SendMouse(0x0004)) return new Response(false, "Cursor Mode could not physically click the freshly observed tab Close control.");
+  } else {
+    if (!close[0].TryGetCurrentPattern(InvokePattern.Pattern, out var pattern) || pattern is not InvokePattern invoke) return new Response(false, "The selected tab cannot be closed through its accessibility pattern.");
+    invoke.Invoke();
+  }
   var after = before;
   for (var i = 0; i < 15; i++) {
     Thread.Sleep(100);
     after = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem)).Count;
     if (after < before) break;
   }
-  return new Response(after < before, after < before ? "Tab close verified." : "The tab count did not decrease; closure was not verified.", new { before, after });
+  return new Response(after < before, after < before ? physical ? "The tab Close control was physically clicked and the tab count decreased." : "Tab close verified." : "The tab count did not decrease; closure was not verified.", new { before, after, method = physical ? "physical-pointer" : "uia-invoke" });
 }
-static Response SetWindowState(AutomationElement target, string? requested) {
-  if (!target.TryGetCurrentPattern(WindowPattern.Pattern, out var pattern) || pattern is not WindowPattern window) return new Response(false, "The requested window does not support state changes.");
-  var state = requested switch {
-    "minimize" => WindowVisualState.Minimized,
-    "maximize" => WindowVisualState.Maximized,
-    "normal" => WindowVisualState.Normal,
-    _ => throw new InvalidOperationException("Invalid window state."),
-  };
-  window.SetWindowVisualState(state);
-  var verified = window.Current.WindowVisualState == state;
-  if (verified && state == WindowVisualState.Normal) {
-    var handle = new IntPtr(target.Current.NativeWindowHandle);
-    verified = handle != IntPtr.Zero && Native.SetForegroundWindow(handle) && Native.GetForegroundWindow() == handle;
+static bool HasWindowState(IntPtr handle, string? requested) => requested switch {
+  "minimize" => Native.IsIconic(handle),
+  "maximize" => Native.IsZoomed(handle),
+  "normal" => !Native.IsIconic(handle) && !Native.IsZoomed(handle),
+  _ => false,
+};
+static Response PhysicalWindowState(IntPtr handle, AutomationElement? target, string? requested, double? requestedX, double? requestedY) {
+  if (requested is not ("minimize" or "maximize" or "normal")) return new Response(false, "The requested window state is invalid.");
+  if (target is not null && target.Current.ControlType == ControlType.Button)
+    return PhysicalWindowButtonState(handle, target, requested, requestedX, requestedY);
+  var alreadyDesired = HasWindowState(handle, requested);
+  if (alreadyDesired && Native.GetForegroundWindow() == handle) return new Response(true, "The requested visible window state is already present and verified.", new { state = requested, method = "observed-existing-state" });
+  if (!Native.IsWindowVisible(handle) || !Native.GetWindowRect(handle, out var rectangle) || rectangle.Right <= rectangle.Left || rectangle.Bottom <= rectangle.Top)
+    return new Response(false, "Cursor Mode cannot reach the requested window because it is not currently visible.");
+  if (Native.IsIconic(handle)) return new Response(false, "Cursor Mode cannot contact a minimized window caption; the visible taskbar restore target was not identified.");
+  var hasRequestedPoint = requestedX.HasValue || requestedY.HasValue;
+  if (hasRequestedPoint && (!requestedX.HasValue || !requestedY.HasValue || !double.IsFinite(requestedX.Value) || !double.IsFinite(requestedY.Value)
+      || requestedX.Value < rectangle.Left || requestedX.Value >= rectangle.Right || requestedY.Value < rectangle.Top || requestedY.Value >= rectangle.Bottom))
+    return new Response(false, "The synchronized Observer contact point is outside the current visible window.");
+  var clickX = hasRequestedPoint ? (int)Math.Round(requestedX!.Value) : rectangle.Left + (rectangle.Right - rectangle.Left) / 2;
+  var clickY = hasRequestedPoint ? (int)Math.Round(requestedY!.Value) : rectangle.Top + 5;
+  if (!Native.SetCursorPos(clickX, clickY) || !SendMouse(0x0002) || !SendMouse(0x0004)) return new Response(false, "Cursor Mode could not physically contact the visible window caption area.");
+  Thread.Sleep(100);
+  if (Native.GetForegroundWindow() != handle) {
+    var foreground = Native.GetForegroundWindow();
+    return new Response(false, $"The visible caption click did not foreground the selected window; Windows reports {JsonSerializer.Serialize(Window(foreground))} as foreground.");
   }
-  return new Response(verified, verified ? "Window state verified." : "Windows did not apply the requested window state.", new { state = window.Current.WindowVisualState.ToString() });
+  if (alreadyDesired) return new Response(true, "Cursor Mode physically clicked the observed window caption and verified the requested state.", new { state = requested, method = "physical-caption-click" });
+  if (requested is "maximize" or "normal") {
+    // Windows caption double-click is the visible native action for maximize
+    // and restore. The first click above foregrounded the selected window;
+    // this second click shares the exact Observer contact point.
+    Thread.Sleep(100);
+    if (!SendMouse(0x0002) || !SendMouse(0x0004)) return new Response(false, "Windows rejected the second synchronized caption click.");
+    var captionDeadline = DateTime.UtcNow.AddSeconds(2);
+    while (DateTime.UtcNow < captionDeadline) {
+      if (HasWindowState(handle, requested)) return new Response(true, "Cursor Mode double-clicked the observed window caption and independently verified the requested state.", new { state = requested, method = "physical-caption-double-click" });
+      Thread.Sleep(80);
+    }
+    return new Response(false, "The synchronized caption double-click ran, but the requested window state was not independently observed.");
+  }
+  var terminal = requested switch { "minimize" => (ushort)0x4E, "maximize" => (ushort)0x58, "normal" => (ushort)0x52, _ => throw new InvalidOperationException("Invalid window state.") };
+  var systemMenu = new[] { KeyInput(0x12, false), KeyInput(0x20, false), KeyInput(0x20, true), KeyInput(0x12, true) };
+  if (Native.SendInput((uint)systemMenu.Length, systemMenu, Marshal.SizeOf<Native.Input>()) != systemMenu.Length) return new Response(false, "Windows rejected the visible system-menu keyboard sequence.");
+  Thread.Sleep(80);
+  var choice = new[] { KeyInput(terminal, false), KeyInput(terminal, true) };
+  if (Native.SendInput((uint)choice.Length, choice, Marshal.SizeOf<Native.Input>()) != choice.Length) return new Response(false, "Windows rejected the visible window-state keyboard command.");
+  var deadline = DateTime.UtcNow.AddSeconds(2);
+  while (DateTime.UtcNow < deadline) {
+    if (HasWindowState(handle, requested)) return new Response(true, "Cursor Mode physically contacted the window caption, sent the system-menu keyboard command, and verified the requested state.", new { state = requested, method = "physical-caption-and-keyboard" });
+    Thread.Sleep(80);
+  }
+  return new Response(false, "The visible system-menu keyboard action ran, but the requested window state was not independently observed.");
+}
+static Response PhysicalWindowButtonState(IntPtr handle, AutomationElement target, string requested, double? requestedX, double? requestedY) {
+  var prefix = requested switch { "maximize" => "maximize", "normal" => "restore", "minimize" => "minimize", _ => string.Empty };
+  var buttonLabel = target.Current.Name;
+  var bounds = target.Current.BoundingRectangle;
+  if (string.IsNullOrEmpty(prefix) || !buttonLabel.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return new Response(false, "The freshly observed caption button does not match the requested window state.");
+  if (!Native.IsWindowVisible(handle) || target.Current.IsOffscreen || !target.Current.IsEnabled || !FiniteBounds(bounds) || bounds.Width <= 0 || bounds.Height <= 0)
+    return new Response(false, "The freshly observed caption button is no longer visible and enabled.");
+  var hasRequestedPoint = requestedX.HasValue || requestedY.HasValue;
+  if (hasRequestedPoint && (!requestedX.HasValue || !requestedY.HasValue || !double.IsFinite(requestedX.Value) || !double.IsFinite(requestedY.Value)
+      || requestedX.Value < bounds.Left || requestedX.Value >= bounds.Right || requestedY.Value < bounds.Top || requestedY.Value >= bounds.Bottom))
+    return new Response(false, "The synchronized Observer contact point is outside the observed caption button.");
+  var clickX = hasRequestedPoint ? (int)Math.Round(requestedX!.Value) : (int)Math.Round(bounds.Left + bounds.Width / 2);
+  var clickY = hasRequestedPoint ? (int)Math.Round(requestedY!.Value) : (int)Math.Round(bounds.Top + bounds.Height / 2);
+  if (!Native.SetCursorPos(clickX, clickY) || !SendMouse(0x0002) || !SendMouse(0x0004)) return new Response(false, "Cursor Mode could not physically click the freshly observed caption button.");
+  Thread.Sleep(100);
+  if (requested != "minimize" && Native.GetForegroundWindow() != handle) return new Response(false, "The caption button was physically clicked, but Windows did not foreground the observed application window.");
+  var deadline = DateTime.UtcNow.AddSeconds(2);
+  while (DateTime.UtcNow < deadline) {
+    if (HasWindowState(handle, requested)) return new Response(true, $"Cursor Mode physically clicked the observed {buttonLabel} button and independently verified the requested state.", new { state = requested, method = "physical-caption-button" });
+    Thread.Sleep(80);
+  }
+  return new Response(false, "The physical caption-button click ran, but the requested window state was not independently observed.");
+}
+static Response SetWindowState(IntPtr handle, string? requested) {
+  var command = requested switch {
+    "minimize" => 6,
+    "maximize" => 3,
+    "normal" => 9,
+    _ => 0,
+  };
+  if (command == 0 || !Native.IsWindow(handle) || !Native.IsWindowVisible(handle)) return new Response(false, "The selected native window is no longer visible.");
+  _ = Native.ShowWindow(handle, command);
+  if (requested == "normal") _ = ActivateWindow(handle);
+  var deadline = DateTime.UtcNow.AddSeconds(2);
+  while (DateTime.UtcNow < deadline) {
+    if (HasWindowState(handle, requested)) return new Response(true, "The native window state was independently verified.", new { state = requested, method = "native-window-state" });
+    Thread.Sleep(80);
+  }
+  return new Response(false, "Windows did not apply the requested native window state.", new { state = requested });
 }
 static Response Verify(AutomationElement root, Verification verification, string success) {
   if (!ValidTarget(verification.Target)) return new Response(false, "Verification requires a valid control selector.");
   var target = FindTarget(root, verification.Target!, out var error);
   if (target is null) return new Response(false, error ?? "Verification target was not found.");
   try {
+    if (target.Current.IsOffscreen || !FiniteBounds(target.Current.BoundingRectangle)) return new Response(false, "The requested postcondition was not observed on a visible control.");
     if (verification.Name is not null && target.Current.Name != verification.Name) return new Response(false, "The requested postcondition was not observed.");
     if (verification.Value is not null) {
       if (!target.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern) || pattern is not ValuePattern value || value.Current.Value != verification.Value) return new Response(false, "The requested postcondition was not observed.");
@@ -536,8 +833,14 @@ static Response Verify(AutomationElement root, Verification verification, string
 }
 static Element Describe(AutomationElement item) {
   var bounds = item.Current.BoundingRectangle;
-  return new Element(item.Current.Name, item.Current.AutomationId, item.Current.ControlType.ProgrammaticName, new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height), item.Current.IsEnabled, !item.Current.IsOffscreen, item.GetCurrentPropertyValue(AutomationElement.IsScrollPatternAvailableProperty) is true, item.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty) is true);
+  return new Element(item.Current.Name, item.Current.AutomationId, item.Current.ControlType.ProgrammaticName, SafeBounds(bounds), item.Current.IsEnabled, !item.Current.IsOffscreen && FiniteBounds(bounds), item.GetCurrentPropertyValue(AutomationElement.IsScrollPatternAvailableProperty) is true, item.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty) is true);
 }
+static bool FiniteBounds(System.Windows.Rect bounds) =>
+  !bounds.IsEmpty && double.IsFinite(bounds.X) && double.IsFinite(bounds.Y) && double.IsFinite(bounds.Width) && double.IsFinite(bounds.Height)
+  && bounds.Width > 0 && bounds.Height > 0;
+static Rect SafeBounds(System.Windows.Rect bounds) => FiniteBounds(bounds)
+  ? new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height)
+  : new Rect(0, 0, 0, 0);
 static void Write(Response response) => Console.Out.Write(JsonSerializer.Serialize(response));
 }
 }

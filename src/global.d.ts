@@ -5,7 +5,7 @@ declare global {
     ylw: {
       settings: {
         get: () => Promise<YlwSettings>;
-        update: (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'mediaAwarenessEnabled' | 'watchTogetherEnabled' | 'activeWindowAwarenessEnabled' | 'focusModeEnabled' | 'interactionFrequency' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'avatarScale' | 'startWithWindows'>>) => Promise<YlwSettings>;
+        update: (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'mediaAwarenessEnabled' | 'watchTogetherEnabled' | 'activeWindowAwarenessEnabled' | 'focusModeEnabled' | 'interactionFrequency' | 'applicationControlEnabled' | 'executionMode' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'avatarScale' | 'startWithWindows'>>) => Promise<YlwSettings>;
       };
       avatar: {
         import: () => Promise<{ ok: boolean; error?: string }>;
@@ -77,6 +77,7 @@ declare global {
         gestureComplete: (actionId: string, reached: boolean) => void;
       };
       window: {
+        focus: () => void;
         moveBy: (x: number, y: number) => void;
         setDragging: (active: boolean) => void;
         setInteractionPaused: (active: boolean) => void;
@@ -122,7 +123,9 @@ declare global {
     focusModeEnabled: boolean;
     interactionFrequency: 'low' | 'normal' | 'high';
     applicationControlEnabled: boolean;
+    executionMode: 'cursor' | 'automation';
     screenCaptureEnabled: boolean;
+    visualTaskActionBudget: number;
     microphoneAccessEnabled: boolean;
     allowedDirectories: string[];
     localActivityHistoryEnabled: boolean;
@@ -174,6 +177,6 @@ declare global {
   type YlwLocalTool = { id: string; title: string; permission: string; risk: string; timeoutMs: number; cancellable: boolean };
   type YlwPolicyDecision = { allowed: boolean; requiresConfirmation: boolean; reason: string; risk: string };
   type YlwActivityRecord = { timestamp: number; action: string; decision: string };
-  type YlwTask = { id: string; title: string; originalRequest?: string; status: string; message: string; choices?: Array<{ id: string; label: string; description?: string }>; selectedTarget?: { id: string; label: string; description?: string }; steps: Array<{ id: string; toolId: string; status: string }> };
+  type YlwTask = { id: string; title: string; originalRequest?: string; status: string; message: string; trace?: Array<{ timestamp: number; stage: 'planning' | 'permission' | 'observer' | 'execution' | 'verification' | 'task'; status: 'started' | 'passed' | 'blocked' | 'failed' | 'waiting'; stepId?: string; toolId?: string; message: string }>; adaptiveVisual?: boolean; state?: { visualRun?: { actionBudget: number; startedAt: number; progressCount: number }; visualDecisionTrace?: Array<{ status: 'action' | 'done' | 'clarify'; inferenceMs?: number; captureMs?: number; cacheHit?: boolean }>; visualActionMetrics?: Array<{ observerSyncMs?: number[]; executionMs?: number; verified?: boolean }>; lastObservation?: { stepId: string; verified: boolean; partial: boolean; message: string; data?: Record<string, unknown> } }; choices?: Array<{ id: string; label: string; description?: string }>; selectedTarget?: { id: string; label: string; description?: string }; steps: Array<{ id: string; toolId: string; status: string }> };
   type YlwTaskEvent = { taskId: string; type: string; timestamp: number; stepId?: string; message: string };
 }

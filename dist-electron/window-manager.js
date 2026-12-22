@@ -38,6 +38,7 @@ class CompanionWindow {
     previousMouseFollowStep = 0;
     targetWalkDestination;
     targetWalkAllowBottomEdge = false;
+    targetWalkAllowTopEdge = false;
     targetWalkDirection = null;
     targetWalkTimer;
     targetWalkStopTimer;
@@ -47,6 +48,7 @@ class CompanionWindow {
     previousTargetWalkStep = 0;
     targetWalkActive = false;
     clickThrough = false;
+    taskActionPassthrough = false;
     dragging = false;
     interactionRegions = [];
     captureOutsideClicks = false;
@@ -155,11 +157,13 @@ class CompanionWindow {
         const workAreaBottom = targetDisplay.workArea.y + targetDisplay.workArea.height;
         this.targetWalkAllowBottomEdge = workAreaBottom < targetDisplay.bounds.y + targetDisplay.bounds.height
             && destination.y >= workAreaBottom - 48;
+        this.targetWalkAllowTopEdge = destination.y < targetDisplay.bounds.y + AVATAR_HITBOX.top + AVATAR_EDGE_MARGIN;
         const target = this.clampTargetWalkPosition(destination.x, destination.y, this.overlayBounds);
         const dx = target.x - this.avatarPosition.x;
         const dy = target.y - this.avatarPosition.y;
         if (Math.hypot(dx, dy) < 1) {
             this.targetWalkAllowBottomEdge = false;
+            this.targetWalkAllowTopEdge = false;
             return Promise.resolve(true);
         }
         this.stopAutonomousWalking();
@@ -206,6 +210,15 @@ class CompanionWindow {
     show() {
         this.window?.showInactive();
         this.window?.moveTop();
+        this.setAutonomousPaused(false);
+    }
+    focus() {
+        if (!this.window || this.window.isDestroyed())
+            return;
+        if (!this.window.isVisible())
+            this.window.show();
+        this.window.moveTop();
+        this.window.focus();
         this.setAutonomousPaused(false);
     }
     hide() {
@@ -314,6 +327,11 @@ class CompanionWindow {
         this.clickThrough = enabled;
         this.refreshMouseInteractivity();
     }
+    /** Passes approved task input through the always-on-top Observer overlay. */
+    setTaskActionPassthrough(enabled) {
+        this.taskActionPassthrough = enabled;
+        this.refreshMouseInteractivity();
+    }
     setDragging(active) {
         this.dragging = active;
         this.setAutonomousPaused(active);
@@ -372,11 +390,22 @@ class CompanionWindow {
         };
     }
     clampTargetWalkPosition(x, y, bounds) {
-        if (!this.targetWalkAllowBottomEdge)
+        const minimumY = this.targetWalkAllowBottomEdge
+            ? bounds.y + AVATAR_HITBOX.top + AVATAR_EDGE_MARGIN
+            : this.targetWalkAllowTopEdge
+                // Permit the avatar root to approach the top bezel closely enough for
+                // its arm to reach visible Search controls. The overlay remains clipped
+                // to the display, so only the visible part of the avatar is rendered.
+                ? bounds.y + 32
+                : bounds.y + AVATAR_HITBOX.top + AVATAR_EDGE_MARGIN;
+        const maximumY = this.targetWalkAllowBottomEdge
+            ? bounds.y + bounds.height - AVATAR_EDGE_MARGIN
+            : bounds.y + bounds.height - AVATAR_HITBOX.bottom - AVATAR_EDGE_MARGIN;
+        if (!this.targetWalkAllowBottomEdge && !this.targetWalkAllowTopEdge)
             return this.clampAvatarPosition(x, y, bounds);
         return {
             x: Math.max(bounds.x + AVATAR_HITBOX.left + AVATAR_EDGE_MARGIN, Math.min(x, bounds.x + bounds.width - AVATAR_HITBOX.right - AVATAR_EDGE_MARGIN)),
-            y: Math.max(bounds.y + AVATAR_HITBOX.top + AVATAR_EDGE_MARGIN, Math.min(y, bounds.y + bounds.height - AVATAR_EDGE_MARGIN)),
+            y: Math.max(minimumY, Math.min(y, maximumY)),
         };
     }
     clampAvatarPosition(x, y, bounds) {
@@ -414,7 +443,7 @@ class CompanionWindow {
             && cursor.y <= this.avatarPosition.y + AVATAR_HITBOX.bottom;
         const onControl = this.interactionRegions.some((region) => (local.x >= region.x && local.x <= region.x + region.width
             && local.y >= region.y && local.y <= region.y + region.height));
-        const ignore = this.clickThrough || !(this.captureOutsideClicks || this.dragging || onAvatar || onControl);
+        const ignore = this.clickThrough || this.taskActionPassthrough || !(this.captureOutsideClicks || this.dragging || onAvatar || onControl);
         if (ignore === this.ignoringMouseEvents)
             return;
         this.ignoringMouseEvents = ignore;
@@ -563,6 +592,7 @@ class CompanionWindow {
         this.targetWalkAbort = undefined;
         this.targetWalkDestination = undefined;
         this.targetWalkAllowBottomEdge = false;
+        this.targetWalkAllowTopEdge = false;
         const direction = this.targetWalkDirection;
         this.targetWalkDirection = null;
         const resolve = this.resolveTargetWalk;

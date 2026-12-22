@@ -18,6 +18,7 @@ import type { ReminderStore } from './reminder-store';
 import type { MediaSessionService, MediaAction } from '../media/media-session';
 import { createDocument, type DocumentInput } from './document-factory';
 import type { ScreenPerceptionService } from './screen-perception';
+import type { LocalVisionService, VisionDecision } from '../ai/local-vision';
 
 const APPS: Record<string, { exe: string; paths?: string[] }> = {
   calculator: { exe: 'calc.exe' }, notepad: { exe: 'notepad.exe' }, explorer: { exe: 'explorer.exe' }, 'file explorer': { exe: 'explorer.exe' }, edge: { exe: 'msedge.exe', paths: ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'] },
@@ -34,22 +35,72 @@ export class LocalSkills {
     private readonly perception?: ScreenPerceptionService,
     private readonly browserProfileRoots?: Partial<Record<BrowserId, string>>,
     private readonly launchExecutable: (executable: string, args: string[]) => Promise<boolean> = startProcess,
+    private readonly localVision?: LocalVisionService,
   ) {}
+  visualReasoningAvailable(): boolean { return Boolean(this.localVision?.isAvailable() && this.automation && this.perception); }
+  async decideVisualNext(goal: string, priorActions: string[], signal: AbortSignal): Promise<VisionDecision> {
+    if (!this.localVision || !this.automation || !this.perception) throw new Error('Local visual reasoning is unavailable.');
+    const captureStarted = Date.now();
+    let image;
+    let active: Record<string, unknown> | undefined;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const before = await this.nativeRequest({ id: `vision-${randomUUID()}`, operation: 'foreground' }, signal);
+      if (!before.Ok || !isRecord(before.Data) || typeof before.Data.handle !== 'number') throw new Error('The foreground window could not be included in local visual reasoning.');
+      const needsTextExtraction = /\b(?:read|transcribe|extract\s+(?:the\s+)?text|quote|copy\s+(?:the\s+)?text|what\s+does\s+.{0,80}\s+say)\b/i.test(goal);
+      const captured = await this.perception.inspectForReasoning(signal, needsTextExtraction);
+      const after = await this.nativeRequest({ id: `vision-${randomUUID()}`, operation: 'foreground' }, signal);
+      if (!after.Ok || !isRecord(after.Data) || typeof after.Data.handle !== 'number') throw new Error('The foreground window could not be verified after the fresh local screen capture.');
+      if (before.Data.handle === after.Data.handle) { image = captured; active = after.Data; break; }
+    }
+    if (!image || !active) throw new Error('The foreground window changed during both fresh observation attempts; no visual decision was made.');
+    const controlsResponse = await this.nativeRequest({ id: `vision-${randomUUID()}`, operation: 'controls', handle: active.handle as number, maxElements: 160 }, signal);
+    if (!controlsResponse.Ok) throw new Error(controlsResponse.Message || 'The current UI accessibility tree could not be observed.');
+    const confirmedForeground = await this.nativeRequest({ id: `vision-${randomUUID()}`, operation: 'foreground' }, signal);
+    if (!confirmedForeground.Ok || !isRecord(confirmedForeground.Data) || confirmedForeground.Data.handle !== active.handle) throw new Error('The foreground window changed before the screen and accessibility observations could be unified.');
+    const controls = (Array.isArray(controlsResponse.Data) ? controlsResponse.Data : []).filter(isRecord).map((item, index) => {
+      const rectangle = isRecord(item.bounds) ? item.bounds : isRecord(item.Bounds) ? item.Bounds : {};
+      const bounds = { x: Number(rectangle.x ?? rectangle.X), y: Number(rectangle.y ?? rectangle.Y), width: Number(rectangle.width ?? rectangle.Width), height: Number(rectangle.height ?? rectangle.Height) };
+      return { id: `control-${index}`, label: String(item.name ?? item.Name ?? '').trim().slice(0, 160), role: String(item.controlType ?? item.ControlType ?? ''), bounds,
+        enabled: (item.enabled ?? item.Enabled) !== false, visible: (item.visible ?? item.Visible) !== false,
+        actions: [(item.invokable ?? item.Invokable) === true ? 'invoke' : '', (item.scrollable ?? item.Scrollable) === true ? 'scroll' : ''].filter(Boolean) };
+    }).filter((item) => item.label && Number.isFinite(item.bounds.x) && Number.isFinite(item.bounds.y) && item.bounds.width > 0 && item.bounds.height > 0);
+    const captureMs = Date.now() - captureStarted;
+    const decision = await this.localVision.decide(goal, { application: String(active.process ?? ''), title: String(active.title ?? ''), windowHandle: active.handle as number, display: image.bounds, imageBase64: image.imageBase64, ocrText: image.text, controls }, priorActions, signal);
+    if (decision.status !== 'action' && isExplicitEditorClick(goal)) {
+      const editorTargets = controls.filter((control) => control.enabled && control.visible
+        && /ControlType\.(?:Document|Edit)$/i.test(control.role)
+        && /(?:editor|editing area|text|input|document)/i.test(control.label));
+      if (editorTargets.length === 1) {
+        const target = editorTargets[0];
+        const controlType = /\.Document$/i.test(target.role) ? 'document' : 'edit';
+        const selector = { name: target.label, controlType };
+        return {
+          status: 'action', toolId: 'automation.click', targetId: target.id, targetBounds: target.bounds,
+          input: { handle: active.handle as number, target: selector, verification: { target: selector, name: target.label } },
+          reason: 'The request explicitly asks to click an editing area, and exactly one enabled visible editor control is present in the fresh foreground accessibility tree.',
+          verification: `Verify the same editor control remains available after clicking: ${target.label}.`,
+          observationFingerprint: decision.observationFingerprint, inferenceMs: decision.inferenceMs, cacheHit: decision.cacheHit,
+          captureMs,
+        };
+      }
+    }
+    return { ...decision, captureMs };
+  }
   async execute(id: string, input: Record<string, unknown>, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
     if (signal.aborted) throw new Error('Cancelled.');
-    if (id === 'application.open') return this.open(String(input.application), signal, input.shortcut);
+    if (id === 'application.open') return this.open(String(input.application), signal, input.shortcut, settings.executionMode);
     if (id === 'application.open-project') return this.openProject(String(input.path), settings, signal);
     if (id === 'application.discover') return this.discover();
     if (id === 'application.list-windows') return this.listWindows(signal);
-    if (id === 'application.switch' || id === 'application.close') return this.windowAction(String(input.application), id === 'application.close', input.handle, signal);
+    if (id === 'application.switch' || id === 'application.close') return this.windowAction(String(input.application), id === 'application.close', input.handle, settings.executionMode, signal);
     if (id === 'browser.open-public') return this.url(String(input.url), input.browser, input.profileId, signal);
     if (id === 'browser.discover-profiles') return this.browserProfiles(input, signal);
-    if (id === 'browser.navigate') return this.navigateBrowser(input, signal);
-    if (id === 'browser.youtube-search') return this.youtubeSearch(input, signal);
+    if (id === 'browser.navigate') return this.navigateBrowser(input, settings, signal);
+    if (id === 'browser.youtube-search') return this.youtubeSearch(input, settings, signal);
     if (id === 'browser.youtube-play-first') return this.youtubePlayFirst(input, settings, signal);
     if (id === 'browser.youtube-play-video') return this.youtubePlayVideo(input, settings, signal);
     if (id === 'browser.youtube-latest') return this.youtubeLatest(input, settings, signal);
-    if (id === 'browser.list-tabs' || id === 'browser.new-tab' || id === 'browser.select-tab' || id === 'browser.close-tab') return this.browserTabAction(id, input, signal);
+    if (id === 'browser.list-tabs' || id === 'browser.new-tab' || id === 'browser.select-tab' || id === 'browser.close-tab') return this.browserTabAction(id, input, settings.executionMode, signal);
     if (id === 'media.current' || id === 'media.play' || id === 'media.pause' || id === 'media.toggle') {
       if (!this.media) return { verified: false, message: 'Local Windows media support is unavailable.' };
       const action: MediaAction = id === 'media.current' ? 'snapshot' : id.slice('media.'.length) as MediaAction;
@@ -100,12 +151,12 @@ export class LocalSkills {
     if (id === 'file.delete') return this.deleteFile(String(input.path), settings, signal);
     if (id === 'file.copy' || id === 'file.move' || id === 'file.rename') return this.transfer(String(input.source), String(input.destination), settings, id !== 'file.copy');
     if (id === 'system.info') return { verified: true, message: 'Local system information collected.', data: { cpu: cpus().map(({ model, speed }) => ({ model, speed })), totalMemory: totalmem(), freeMemory: freemem() } };
-    if (id === 'system.open-settings') return this.openSettingsPage(String(input.page), signal);
+    if (id === 'system.open-settings') return this.openSettingsPage(String(input.page), settings, signal);
     if (id === 'notification.show') { new Notification({ title: String(input.title), body: String(input.body) }).show(); return { verified: true, message: 'Desktop notification displayed.' }; }
-    if (id.startsWith('automation.')) return this.runAutomation(id, input, signal);
+    if (id.startsWith('automation.')) return this.runAutomation(id, input, settings, signal);
     return { verified: false, message: 'This registered skill is not executable in Phase 3.' };
   }
-  private async runAutomation(id: string, input: Record<string, unknown>, signal: AbortSignal): Promise<SkillResult> {
+  private async runAutomation(id: string, input: Record<string, unknown>, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
     if (!this.automation) return { verified: false, message: 'Native UI Automation is not available in this build.' };
     if (id === 'automation.inspect-screen') {
       const foreground = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'foreground' }, signal);
@@ -113,7 +164,7 @@ export class LocalSkills {
       const window = foreground.Data;
       const controls = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'controls', handle: window.handle as number, maxElements: 120 }, signal);
       if (!controls.Ok) return { verified: false, partial: true, message: `I identified ${String(window.process ?? 'the foreground application')}${window.title ? ` — ${String(window.title)}` : ''}, but accessible screen controls were unavailable: ${controls.Message}` };
-      const items = (Array.isArray(controls.Data) ? controls.Data : []).filter(isRecord).map((item) => ({ name: String(item.name ?? item.Name ?? '').trim(), controlType: String(item.controlType ?? item.ControlType ?? ''), visible: (item.visible ?? item.Visible) !== false, enabled: (item.enabled ?? item.Enabled) !== false, scrollable: (item.scrollable ?? item.Scrollable) === true, invokable: (item.invokable ?? item.Invokable) === true }));
+      const items = (Array.isArray(controls.Data) ? controls.Data : []).filter(isRecord).map((item) => ({ name: String(item.name ?? item.Name ?? '').trim(), automationId: String(item.automationId ?? item.AutomationId ?? ''), controlType: String(item.controlType ?? item.ControlType ?? ''), bounds: item.bounds ?? item.Bounds, visible: (item.visible ?? item.Visible) !== false, enabled: (item.enabled ?? item.Enabled) !== false, scrollable: (item.scrollable ?? item.Scrollable) === true, invokable: (item.invokable ?? item.Invokable) === true }));
       const visible = items.filter((item) => item.visible && item.name);
       const visibleNames = visible.map((item) => item.name).filter((name, index, all) => all.indexOf(name) === index).slice(0, 20);
       const app = String(window.process ?? 'Unknown application');
@@ -129,7 +180,7 @@ export class LocalSkills {
       return { verified: true, message: `Active screen: ${app}${title ? ` — ${title}` : ''}. ${summary} This state comes from Windows accessibility metadata; image and video pixels are not analyzed.`, data: state };
     }
     const requestId = `uia-${randomUUID()}`;
-    const operation = id === 'automation.inspect-foreground' ? 'foreground'
+    let operation: UiAutomationRequest['operation'] | undefined = id === 'automation.inspect-foreground' ? 'foreground'
       : id === 'automation.inspect-controls' ? 'controls'
         : id === 'automation.focus-window' ? 'focus'
       : id === 'automation.invoke' ? 'activate'
@@ -137,9 +188,35 @@ export class LocalSkills {
               : id === 'automation.scroll' ? 'scroll'
                 : id === 'automation.select-tab' ? 'select-tab'
                   : id === 'automation.window-state' ? 'window-state' : undefined;
+    if (settings.executionMode === 'cursor') {
+      if (id === 'automation.invoke' || id === 'automation.select-tab') operation = 'click';
+      else if (id === 'automation.focus-window') { operation = 'window-state'; input.windowState = 'normal'; }
+    }
     const mappedOperation = id === 'automation.move-pointer' ? 'move-pointer' : id === 'automation.click' ? 'click' : id === 'automation.drag-drop' ? 'drag-drop' : id === 'automation.key-chord' ? 'key-chord' : operation;
     if (!mappedOperation) return { verified: false, message: 'This UI Automation skill is not registered.' };
-    const request: UiAutomationRequest = { id: requestId, operation: mappedOperation, ...(input as Omit<UiAutomationRequest, 'id' | 'operation'>) };
+    const requestInput = { ...input } as Omit<UiAutomationRequest, 'id' | 'operation'>;
+    if (settings.executionMode === 'cursor' && id === 'automation.set-value') {
+      const handle = requestInput.handle;
+      if (typeof handle !== 'number' || !requestInput.target || typeof requestInput.text !== 'string' || !requestInput.text.length || requestInput.text.length > 2_000)
+        return { verified: false, message: 'Cursor Mode needs a fresh visible edit target and bounded non-empty text before it can type.' };
+      const observed = await this.findObservedControl(handle, requestInput.target, signal);
+      const name = observed ? String(observed.name ?? observed.Name ?? '') : '';
+      if (!observed || !name || (observed.enabled ?? observed.Enabled) !== true || (observed.visible ?? observed.Visible) !== true)
+        return { verified: false, message: 'Cursor Mode could not uniquely observe an enabled visible edit control; no text was entered.' };
+      const target: UiAutomationRequest['target'] = { ...requestInput.target, name, controlType: 'edit' };
+      const clicked = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'click', handle, target, verification: { target, name } }, signal);
+      if (!clicked.Ok) return { verified: false, message: `Cursor Mode could not physically focus the requested edit control: ${clicked.Message}` };
+      const typed = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'type-focused-text', handle, text: requestInput.text }, signal);
+      if (!typed.Ok) return { verified: false, partial: true, message: `Cursor Mode sent no verified text result: ${typed.Message}` };
+      const read = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'read-value', handle, target }, signal);
+      const value = isRecord(read.Data) ? read.Data.value ?? read.Data.Value : undefined;
+      return { verified: read.Ok && value === requestInput.text, message: read.Ok && value === requestInput.text ? 'Cursor Mode physically clicked the observed edit, entered the text with keyboard input, and verified the exact retained value.' : 'Cursor Mode sent keyboard input, but the exact requested value was not observed afterward.', ...(isRecord(read.Data) ? { data: read.Data } : {}) };
+    }
+    if (settings.executionMode === 'cursor' && id === 'automation.select-tab' && requestInput.target) {
+      requestInput.verification = { target: requestInput.target, selected: true };
+    }
+    if (settings.executionMode === 'cursor' && (id === 'automation.window-state' || id === 'automation.focus-window' || id === 'automation.scroll')) requestInput.physical = true;
+    const request: UiAutomationRequest = { id: requestId, operation: mappedOperation, ...requestInput };
     const cancel = () => this.automation?.cancel(requestId);
     signal.addEventListener('abort', cancel, { once: true });
     try {
@@ -150,6 +227,18 @@ export class LocalSkills {
     } finally {
       signal.removeEventListener('abort', cancel);
     }
+  }
+  private async findObservedControl(handle: number, target: NonNullable<UiAutomationRequest['target']>, signal: AbortSignal): Promise<Record<string, unknown> | undefined> {
+    const controls = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'controls', handle, maxElements: 200 }, signal);
+    if (!controls.Ok || !Array.isArray(controls.Data)) return undefined;
+    const matches = controls.Data.filter(isRecord).filter((control) => {
+      const name = String(control.name ?? control.Name ?? '');
+      const automationId = String(control.automationId ?? control.AutomationId ?? '');
+      const type = String(control.controlType ?? control.ControlType ?? '').split('.').pop()?.toLocaleLowerCase();
+      return (!target.name || target.name === name) && (!target.namePrefix || name.toLocaleLowerCase().startsWith(target.namePrefix.toLocaleLowerCase()))
+        && (!target.automationId || target.automationId === automationId) && (!target.controlType || target.controlType === type);
+    });
+    return matches.length === 1 ? matches[0] : undefined;
   }
   private async discover(): Promise<SkillResult> {
     const shortcuts = await installedStartMenuShortcuts();
@@ -167,18 +256,23 @@ export class LocalSkills {
     const summary = windows.slice(0, 10).map((window) => `${window.process}: ${window.title.slice(0, 100)}`).join('; ');
     return { verified: result.Ok, message: result.Ok ? `Found ${windows.length} visible top-level window(s). ${summary}${windows.length > 10 ? `; and ${windows.length - 10} more.` : ''}` : result.Message, data: { windows } };
   }
-  private async windowAction(request: string, close: boolean, requestedHandle: unknown, signal: AbortSignal): Promise<SkillResult> {
+  private async windowAction(request: string, close: boolean, requestedHandle: unknown, executionMode: AppSettings['executionMode'], signal: AbortSignal): Promise<SkillResult> {
     if (!this.automation) return { verified: false, message: 'Native UI Automation is unavailable.' };
     const app = APPS[request.trim().toLowerCase()];
     const result = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'windows', maxElements: 200 }, signal);
     if (!result.Ok || !Array.isArray(result.Data)) return { verified: false, message: result.Message };
     const expected = app?.exe.replace(/\.exe$/i, '').toLowerCase();
     const normalized = request.trim().toLocaleLowerCase();
-    const matches = result.Data.filter(isWindowRecord).filter((window) => (expected ? window.process.toLowerCase() === expected : window.process.toLocaleLowerCase().includes(normalized) || window.title.toLocaleLowerCase().includes(normalized)) && (typeof requestedHandle !== 'number' || window.handle === requestedHandle));
+    const allMatches = result.Data.filter(isWindowRecord).filter((window) => (expected
+      ? window.process.toLowerCase() === expected || window.title.toLocaleLowerCase().includes(normalized)
+      : window.process.toLocaleLowerCase().includes(normalized) || window.title.toLocaleLowerCase().includes(normalized))
+      && (typeof requestedHandle !== 'number' || window.handle === requestedHandle));
+    const foregroundMatches = allMatches.filter((window) => window.foreground === true);
+    const matches = foregroundMatches.length === 1 ? foregroundMatches : allMatches;
     if (!matches.length) return { verified: false, message: `${request} has no visible window to ${close ? 'close' : 'switch to'}.` };
     if (matches.length !== 1) return { verified: true, message: `${request} has ${matches.length} visible windows. Choose one to continue.`, choices: matches.map((window) => ({ id: String(window.handle), label: window.title || request, description: `${window.process} window`, target: { handle: window.handle } })) };
     const target = matches[0];
-    const acted = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: close ? 'close-window' : 'focus', handle: target.handle }, signal);
+    const acted = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: close ? 'close-window' : executionMode === 'cursor' ? 'window-state' : 'focus', handle: target.handle, ...(!close && executionMode === 'cursor' ? { target: { controlType: 'window' as const }, windowState: 'normal' as const, physical: true } : {}), ...(close && executionMode === 'cursor' ? { physical: true } : {}) }, signal);
     return { verified: acted.Ok, message: acted.Ok ? `${request} window ${close ? 'closed' : 'focused'} and verified.` : acted.Message, data: { target: { handle: target.handle, bounds: target.bounds } } };
   }
   private async nativeRequest(request: UiAutomationRequest, signal: AbortSignal) {
@@ -189,7 +283,7 @@ export class LocalSkills {
     try { return await this.automation.request(request); }
     finally { signal.removeEventListener('abort', cancel); }
   }
-  private async open(request: string, signal: AbortSignal, requestedShortcut?: unknown): Promise<SkillResult> {
+  private async open(request: string, signal: AbortSignal, requestedShortcut: unknown, executionMode: AppSettings['executionMode']): Promise<SkillResult> {
     const normalized = request.trim().toLocaleLowerCase();
     const app = APPS[normalized];
     if (signal.aborted) throw new Error('Cancelled.');
@@ -201,11 +295,16 @@ export class LocalSkills {
         if (!window.foreground) return false;
         const process = window.process.toLocaleLowerCase().replace(/\.exe$/i, '');
         const title = window.title.toLocaleLowerCase();
-        return expectedProcess ? process === expectedProcess
-          : process.replace(/[^a-z0-9]/g, '').includes(compactRequest) || title.includes(normalized);
+        // Packaged Windows apps commonly surface through ApplicationFrameHost
+        // instead of their registered executable (for example, Calculator).
+        // Accept the independently observed foreground title as identity
+        // evidence alongside the registered process name.
+        return (expectedProcess ? process === expectedProcess : process.replace(/[^a-z0-9]/g, '').includes(compactRequest))
+          || title === normalized || title.includes(normalized);
       });
       if (foreground) return { verified: true, message: `${request} is open in the foreground and its application window was verified.`, data: { target: { handle: foreground.handle, bounds: foreground.bounds, process: foreground.process, title: foreground.title } } };
     }
+    if (executionMode === 'cursor') return { verified: false, message: `Cursor Mode did not find ${request} in the foreground after the visible launcher interaction; no process, shortcut, or app-identity launch fallback was used.` };
     if (app) {
       const exe = app.paths?.find(existsSync) ?? app.exe;
       const started = await this.launchExecutable(exe, []);
@@ -294,10 +393,15 @@ export class LocalSkills {
     if (signal.aborted) throw new Error('Cancelled.');
     const requestedBrowser = input.browser === 'chrome' || input.browser === 'edge' ? input.browser : undefined;
     const profiles = (await discoverBrowserProfiles()).filter((profile) => !requestedBrowser || profile.browser === requestedBrowser);
-    const choices = profiles.map((profile) => ({ id: profile.profileId, label: profile.displayName ?? profile.profileId, description: `${profile.browser === 'chrome' ? 'Chrome' : 'Edge'} profile (${profile.profileId})`, target: { profileId: profile.profileId } }));
-    return { verified: true, message: profiles.length ? `Choose a browser profile to continue.` : 'No supported local Chrome or Edge profiles were found.', data: { profiles }, ...(choices.length ? { choices } : {}) };
+    const choices = input.select === true ? profiles.map((profile) => ({ id: profile.profileId, label: profile.displayName ?? profile.profileId, description: `${profile.browser === 'chrome' ? 'Chrome' : 'Edge'} profile (${profile.profileId})`, target: { profileId: profile.profileId } })) : [];
+    const message = profiles.length
+      ? input.select === true
+        ? 'Choose a browser profile to continue.'
+        : `Found ${profiles.length} browser profile${profiles.length === 1 ? '' : 's'}: ${profiles.map((profile) => `${profile.displayName ?? profile.profileId} (${profile.browser === 'chrome' ? 'Chrome' : 'Edge'})`).join('; ')}.`
+      : 'No supported local Chrome or Edge profiles were found.';
+    return { verified: true, message, data: { profiles }, ...(choices.length ? { choices } : {}) };
   }
-  private async browserTabAction(id: string, input: Record<string, unknown>, signal: AbortSignal): Promise<SkillResult> {
+  private async browserTabAction(id: string, input: Record<string, unknown>, executionMode: AppSettings['executionMode'], signal: AbortSignal): Promise<SkillResult> {
     if (!this.automation) return { verified: false, message: 'Native browser accessibility is unavailable.' };
     const browser = input.browser;
     if (browser !== 'chrome' && browser !== 'edge') return { verified: false, message: 'Choose Chrome or Edge.' };
@@ -308,7 +412,12 @@ export class LocalSkills {
     if (id === 'browser.new-tab') {
       const before = await this.listBrowserTabs(handle, signal);
       if (!before.verified) return before;
-      const result = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'invoke', handle, target: { namePrefix: 'New Tab', controlType: 'button' } }, signal);
+      const target = { namePrefix: 'New Tab', controlType: 'button' as const };
+      const observedTarget = executionMode === 'cursor' ? await this.findObservedControl(handle, target, signal) : undefined;
+      const observedName = observedTarget ? String(observedTarget.name ?? observedTarget.Name ?? '') : '';
+      if (executionMode === 'cursor' && !observedName) return { verified: false, message: 'Cursor Mode could not uniquely observe the visible New Tab control; no programmatic activation was used.' };
+      const exactTarget = executionMode === 'cursor' ? { name: observedName, controlType: 'button' as const } : target;
+      const result = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: executionMode === 'cursor' ? 'click' : 'invoke', handle, target: exactTarget, ...(executionMode === 'cursor' ? { verification: { target: exactTarget, name: observedName } } : {}) }, signal);
       if (!result.Ok) return { verified: false, message: result.Message };
       const after = await this.listBrowserTabs(handle, signal);
       const priorCount = Array.isArray(before.data?.tabs) ? before.data.tabs.length : 0;
@@ -317,11 +426,12 @@ export class LocalSkills {
     }
     const titlePrefix = typeof input.titlePrefix === 'string' ? input.titlePrefix.trim() : '';
     if (!titlePrefix || titlePrefix.length > 100) return { verified: false, message: 'Provide a tab title prefix of 1 to 100 characters.' };
-    const operation = id === 'browser.select-tab' ? 'select-tab' : 'close-tab';
-    const result = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation, handle, target: { namePrefix: titlePrefix, controlType: 'tabitem' } }, signal);
+    const target = { namePrefix: titlePrefix, controlType: 'tabitem' as const };
+    const operation = id === 'browser.select-tab' ? executionMode === 'cursor' ? 'click' : 'select-tab' : 'close-tab';
+    const result = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation, handle, target, ...(executionMode === 'cursor' && id === 'browser.select-tab' ? { verification: { target, selected: true } } : {}), ...(executionMode === 'cursor' && id === 'browser.close-tab' ? { physical: true } : {}) }, signal);
     return { verified: result.Ok, message: result.Message };
   }
-  private async navigateBrowser(input: Record<string, unknown>, signal: AbortSignal): Promise<SkillResult> {
+  private async navigateBrowser(input: Record<string, unknown>, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
     if (!this.automation) return { verified: false, message: 'Native browser accessibility is unavailable.' };
     if (input.browser !== 'chrome' && input.browser !== 'edge') return { verified: false, message: 'Choose Chrome or Edge.' };
     let destination: URL;
@@ -344,10 +454,26 @@ export class LocalSkills {
       }
       return { verified: false, partial: true, message: `The address matches ${destination.hostname}, but the expected page title was not verified.` };
     }
-    const entered = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'set-value', handle, target, text: destination.toString() }, signal);
-    if (!entered.Ok) return { verified: false, message: entered.Message };
-    const submitted = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'press-enter', handle, target }, signal);
-    if (!submitted.Ok) return { verified: false, message: submitted.Message };
+    if (settings.executionMode === 'cursor') {
+      const observed = await this.findObservedControl(handle, target, signal);
+      const name = observed ? String(observed.name ?? observed.Name ?? '') : '';
+      if (!observed || !name || (observed.visible ?? observed.Visible) !== true || (observed.enabled ?? observed.Enabled) !== true) return { verified: false, message: 'Cursor Mode could not uniquely observe the visible browser address field; no direct value assignment was used.' };
+      const exactTarget = { name, controlType: 'edit' as const };
+      const clicked = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'click', handle, target: exactTarget, verification: { target: exactTarget, name } }, signal);
+      if (!clicked.Ok) return { verified: false, message: `Cursor Mode could not physically click the browser address field: ${clicked.Message}` };
+      const typed = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'type-focused-text', handle, text: destination.toString() }, signal);
+      if (!typed.Ok) return { verified: false, message: `Cursor Mode could not enter the destination with keyboard input: ${typed.Message}` };
+      const observedValue = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'read-value', handle, target: exactTarget }, signal);
+      const value = isRecord(observedValue.Data) ? observedValue.Data.value ?? observedValue.Data.Value : undefined;
+      if (!observedValue.Ok || value !== destination.toString()) return { verified: false, message: 'Cursor Mode entered the address with keyboard input, but the exact address was not retained.' };
+      const submitted = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'press-focused-enter', handle }, signal);
+      if (!submitted.Ok) return { verified: false, message: submitted.Message };
+    } else {
+      const entered = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'set-value', handle, target, text: destination.toString() }, signal);
+      if (!entered.Ok) return { verified: false, message: entered.Message };
+      const submitted = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'press-enter', handle, target }, signal);
+      if (!submitted.Ok) return { verified: false, message: submitted.Message };
+    }
     for (let attempt = 0; attempt < 16; attempt += 1) {
       if (signal.aborted) throw new Error('Task cancelled.');
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -364,7 +490,7 @@ export class LocalSkills {
     }
     return { verified: false, partial: true, message: 'Navigation was requested, but the browser address and changed page title could not both be verified.' };
   }
-  private async youtubeSearch(input: Record<string, unknown>, signal: AbortSignal): Promise<SkillResult> {
+  private async youtubeSearch(input: Record<string, unknown>, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
     const query = String(input.query ?? '').trim();
     if (!query || query.length > 120) return { verified: false, message: 'Provide a short public YouTube search query.' };
     const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
@@ -372,7 +498,7 @@ export class LocalSkills {
     const alreadyOnSearch = selectedBeforeSearch.handle ? await this.currentYouTubeSearchMatches(selectedBeforeSearch.handle, query, signal) : false;
     const navigated = alreadyOnSearch
       ? { verified: true, message: 'The requested YouTube search results are already open in the identified browser window.' }
-      : await this.navigateBrowser({ browser: input.browser, handle: input.handle, url, expectedTitle: 'YouTube' }, signal);
+      : await this.navigateBrowser({ browser: input.browser, handle: input.handle, url, expectedTitle: 'YouTube' }, settings, signal);
     if (!navigated.verified) return navigated;
     const selected = await this.browserWindow(input.browser as BrowserId, input.handle, signal);
     if (!selected.handle) return { verified: false, message: selected.error ?? 'Browser window unavailable.' };
@@ -383,7 +509,7 @@ export class LocalSkills {
   }
   private async youtubePlayVideo(input: Record<string, unknown>, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
     const titlePrefix = String(input.titlePrefix ?? '').trim();
-    const search = await this.youtubeSearch({ browser: input.browser, handle: input.handle, query: titlePrefix }, signal);
+    const search = await this.youtubeSearch({ browser: input.browser, handle: input.handle, query: titlePrefix }, settings, signal);
     if (!search.verified) return search;
     const selected = await this.browserWindow(input.browser as BrowserId, input.handle, signal);
     if (!selected.handle) return { verified: false, message: selected.error ?? 'Browser window unavailable.' };
@@ -414,8 +540,9 @@ export class LocalSkills {
   }
   private async youtubeLatest(input: Record<string, unknown>, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
     const channelName = String(input.channel ?? '').trim();
-    const search = await this.youtubeSearch({ browser: input.browser, handle: input.handle, query: channelName }, signal);
+    const search = await this.youtubeSearch({ browser: input.browser, handle: input.handle, query: channelName }, settings, signal);
     if (!search.verified) return search;
+    if (settings.executionMode === 'cursor') return { verified: false, message: 'Cursor Mode completed the visible channel search, but this action needs a second Observer contact at the channel and sorting controls. No controls were activated; select Automation Mode explicitly to continue.' };
     const browser = input.browser as BrowserId;
     const selected = await this.browserWindow(browser, input.handle, signal);
     if (!selected.handle) return { verified: false, message: selected.error ?? 'Browser window unavailable.' };
@@ -459,10 +586,21 @@ export class LocalSkills {
   }
   private async playAccessibleVideo(browser: BrowserId, handle: number, name: string, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
     const target = { name, controlType: 'hyperlink' as const };
-    const scrolled = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'scroll-into-view', handle, target }, signal);
-    if (!scrolled.Ok) return { verified: false, message: scrolled.Message };
-    const opened = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'invoke', handle, target }, signal);
-    if (!opened.Ok) return { verified: false, message: opened.Message };
+    if (settings.executionMode === 'cursor') {
+      const observed = await this.findObservedControl(handle, target, signal);
+      const rawBounds = observed?.bounds ?? observed?.Bounds;
+      const bounds = isRecord(rawBounds) ? rawBounds : undefined;
+      const x = bounds?.x ?? bounds?.X; const y = bounds?.y ?? bounds?.Y; const width = bounds?.width ?? bounds?.Width; const height = bounds?.height ?? bounds?.Height;
+      if (!observed || (observed.visible ?? observed.Visible) !== true || ![x, y, width, height].every((value) => typeof value === 'number' && Number.isFinite(value)) || (width as number) <= 0 || (height as number) <= 0)
+        return { verified: false, message: 'Cursor Mode could not ground a visible video link with current screen bounds; it did not invoke or scroll the result programmatically.' };
+      const opened = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'click-point', handle, x: (x as number) + (width as number) / 2, y: (y as number) + (height as number) / 2 }, signal);
+      if (!opened.Ok) return { verified: false, message: opened.Message };
+    } else {
+      const scrolled = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'scroll-into-view', handle, target }, signal);
+      if (!scrolled.Ok) return { verified: false, message: scrolled.Message };
+      const opened = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'invoke', handle, target }, signal);
+      if (!opened.Ok) return { verified: false, message: opened.Message };
+    }
     if (!await this.waitForAddress(handle, (url) => /youtube\.com$/i.test(url.hostname) && url.pathname === '/watch' && Boolean(url.searchParams.get('v')), signal))
       return { verified: false, partial: true, message: 'The video link was invoked, but a YouTube watch page was not verified.' };
     if (!settings.mediaAwarenessEnabled || !this.media) return { verified: false, partial: true, message: 'The YouTube watch page opened; enable Local media awareness to verify playback.' };
@@ -541,12 +679,26 @@ export class LocalSkills {
     }
     return { verified: false, partial: true, message: `${browser} was launched, but navigation to ${url.hostname} was not verified.` };
   }
-  private async openSettingsPage(page: string, signal: AbortSignal): Promise<SkillResult> {
+  private async openSettingsPage(page: string, settings: AppSettings, signal: AbortSignal): Promise<SkillResult> {
     const pages: Record<string, string> = { system: 'about', display: 'display', sound: 'sound', network: 'network-status', wifi: 'network-wifi', bluetooth: 'bluetooth', apps: 'appsfeatures', storage: 'storagesense', 'windows-update': 'windowsupdate', privacy: 'privacy' };
     const labels: Record<string, RegExp> = { system: /about|system/i, display: /display/i, sound: /sound/i, network: /network|internet/i, wifi: /wi[- ]?fi/i, bluetooth: /bluetooth/i, apps: /apps|installed apps/i, storage: /storage/i, 'windows-update': /windows update/i, privacy: /privacy/i };
     const uri = pages[page];
     if (!uri) return { verified: false, message: 'That Windows Settings page is not in the approved page list.' };
     if (signal.aborted) throw new Error('Cancelled.');
+    if (settings.executionMode === 'cursor') {
+      if (!this.automation) return { verified: false, message: `Cursor Mode did not open ${page} Settings because accessible page verification is unavailable.` };
+      for (let attempt = 0; attempt < 16; attempt += 1) {
+        if (signal.aborted) throw new Error('Cancelled.');
+        await delay(200, signal);
+        const current = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'windows', maxElements: 200 }, signal);
+        const window = (Array.isArray(current.Data) ? current.Data : []).filter(isWindowRecord).find((item) => item.foreground && (/settings/i.test(item.process) || /settings/i.test(item.title)));
+        if (!window) continue;
+        const controls = await this.nativeRequest({ id: `uia-${randomUUID()}`, operation: 'controls', handle: window.handle, maxElements: 200 }, signal);
+        const names = (Array.isArray(controls.Data) ? controls.Data : []).filter(isRecord).map((item) => String(item.name ?? item.Name ?? '')).filter(Boolean);
+        if (labels[page].test(window.title) || names.some((name) => labels[page].test(name))) return { verified: true, message: `Cursor Mode opened ${page} through visible Windows Search and independently observed the requested Settings page.`, data: { page, target: { handle: window.handle, bounds: window.bounds, process: window.process, title: window.title }, observedLabels: names.filter((name) => labels[page].test(name)).slice(0, 12) } };
+      }
+      return { verified: false, message: `Cursor Mode did not observe the requested ${page} Settings page after visible Windows Search; no Settings URI or background launch fallback was used.` };
+    }
     try { await shell.openExternal(`ms-settings:${uri}`); }
     catch { return { verified: false, message: `Windows did not open the ${page} Settings page.` }; }
     if (!this.automation) return { verified: false, partial: true, message: `Windows was asked to open ${page} Settings, but the Settings window could not be verified.` };
@@ -787,9 +939,9 @@ export class LocalSkills {
 function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === 'object' && !Array.isArray(value); }
 function hashFile(value: string): Promise<string> { return new Promise((resolve, reject) => { const hash = createHash('sha256'); const stream = createReadStream(value); stream.on('data', (chunk) => hash.update(chunk)); stream.on('error', reject); stream.on('end', () => resolve(hash.digest('hex'))); }); }
 function normalizeSearchText(value: string): string { return value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim(); }
-type AccessibleControl = { Name: string; AutomationId: string; ControlType: string; Visible?: boolean; Enabled?: boolean; Scrollable?: boolean; Invokable?: boolean };
+type AccessibleControl = { Name: string; AutomationId: string; ControlType: string; Bounds?: Record<string, unknown>; Visible?: boolean; Enabled?: boolean; Scrollable?: boolean; Invokable?: boolean };
 function isAccessibleControl(value: unknown): value is AccessibleControl {
-  return isRecord(value) && typeof value.Name === 'string' && typeof value.AutomationId === 'string' && typeof value.ControlType === 'string' && (value.Visible === undefined || typeof value.Visible === 'boolean') && (value.Enabled === undefined || typeof value.Enabled === 'boolean') && (value.Scrollable === undefined || typeof value.Scrollable === 'boolean') && (value.Invokable === undefined || typeof value.Invokable === 'boolean');
+  return isRecord(value) && typeof value.Name === 'string' && typeof value.AutomationId === 'string' && typeof value.ControlType === 'string' && (value.Bounds === undefined || isRecord(value.Bounds)) && (value.Visible === undefined || typeof value.Visible === 'boolean') && (value.Enabled === undefined || typeof value.Enabled === 'boolean') && (value.Scrollable === undefined || typeof value.Scrollable === 'boolean') && (value.Invokable === undefined || typeof value.Invokable === 'boolean');
 }
 function accessibleChannelName(label: string): string { return label.split(/\s+@|•/)[0].replace(/\s+Verified$/i, '').trim(); }
 async function installedStartMenuShortcuts(): Promise<Array<{ label: string; shortcut: string }>> {
@@ -881,3 +1033,7 @@ function verifyDocument(data: Buffer, input: DocumentInput): boolean {
 function escapeXml(value: string): string { return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;'); }
 function escapePdfLiteral(value: string): string { return value.replace(/([\\()])/g, '\\$1'); }
 function decodeXml(value: string): string { return value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&'); }
+function isExplicitEditorClick(goal: string): boolean {
+  return /\b(?:click|tap|focus|place|put)\b/i.test(goal)
+    && /\b(?:editing\s+area|text\s+editor|editor|text\s+field|text\s*box|caret)\b/i.test(goal);
+}

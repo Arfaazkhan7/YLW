@@ -40,6 +40,7 @@ interface AnimatedAvatar {
   root: THREE.Object3D;
   update: (elapsed: number, delta: number) => 'reached' | 'unreachable' | 'pending' | undefined;
   setReachTarget?: (target: THREE.Vector3 | null) => void;
+  getReachContact?: () => THREE.Object3D | undefined;
   react?: () => void;
   play?: (id: string, loop: boolean) => Promise<void>;
   pause?: () => void;
@@ -214,6 +215,15 @@ export function AvatarStage({ avatarUrl, scale, hovered, walkState, idleAnimatio
           const timedOut = now - interactionStartedAt.current.timestamp > 3_500;
           if ((reachResult === 'reached' || reachResult === 'unreachable' || timedOut) && completedInteractionId.current !== cue.actionId) {
             completedInteractionId.current = cue.actionId;
+            const palms = active.getPalmNodes?.();
+            const projectPalm = (node: THREE.Object3D | undefined) => {
+              if (!node) return undefined;
+              const point = node.getWorldPosition(new THREE.Vector3()).project(camera);
+              return { x: Number(((point.x + 1) * renderedWidth / 2).toFixed(1)), y: Number(((1 - point.y) * renderedHeight / 2).toFixed(1)) };
+            };
+            const projectedHands = palms ? { left: projectPalm(palms.left), right: projectPalm(palms.right) } : undefined;
+            const contact = active.getReachContact?.();
+            console.info(`[YLW] Observer hand contact ${cue.actionId}: result=${reachResult ?? 'timeout'}; reached=${reachResult === 'reached'}; targetDip=${cue.targetPoint.x.toFixed(1)},${cue.targetPoint.y.toFixed(1)}; avatarDip=${avatarPositionRef.current.x.toFixed(1)},${avatarPositionRef.current.y.toFixed(1)}; hands=${JSON.stringify(projectedHands)}; contact=${contact?.name || 'unknown'}:${JSON.stringify(projectPalm(contact))}; canvas=${renderedWidth}x${renderedHeight}.`);
             onInteractionCompleteRef.current(cue.actionId, reachResult === 'reached');
           }
         } else {
@@ -465,19 +475,23 @@ async function loadObserverVrm(
           player.pause();
           reachPausedAnimation = true;
           armChosenForReach = true;
-          const targetSide = target.clone().applyMatrix4(turnRoot.matrixWorld.clone().invert()).x;
-          const candidate = targetSide < 0 ? leftArm : rightArm;
-          if (candidate.upper && candidate.lower && candidate.hand) activeArm = candidate;
+          // Observer's authored arm pose and body yaw can project anatomical
+          // left/right arms to either side of the screen. Choose the hand that
+          // is actually nearest to the grounded target, then let the IK solver
+          // finish the verified contact.
+          const candidates = [leftArm, rightArm].filter((candidate) => candidate.upper && candidate.lower && candidate.hand);
+          const nearest = candidates.map((candidate) => {
+            const position = candidate.hand!.getWorldPosition(new THREE.Vector3());
+            const dx = position.x - target.x;
+            const dy = position.y - target.y;
+            return { candidate, distance: dx * dx + dy * dy };
+          }).sort((first, second) => first.distance - second.distance)[0];
+          if (nearest) activeArm = nearest.candidate;
         }
-        if (activeArm.upper) {
-          activeArm.upper.updateWorldMatrix(true, true);
-          // The camera is orthographic: screen contact depends on x/y. Match
-          // target depth to the shoulder plane so desktop-facing yaw does not
-          // spend arm length on an invisible camera-axis offset.
-          if (reachTarget) reachTarget.z = activeArm.upper.getWorldPosition(new THREE.Vector3()).z;
-        }
+        activeArm.upper?.updateWorldMatrix(true, true);
       }
     },
+    getReachContact: () => activeArm.hand ?? undefined,
     getPalmNodes: () => leftPalm && rightPalm ? { left: leftPalm, right: rightPalm } : null,
     react: () => { void player.play('reaction/clap.vrma', false); },
     update: (_elapsed, delta) => {
@@ -524,7 +538,12 @@ async function loadObserverVrm(
         const { upper, lower, hand } = activeArm;
         if (!upper || !lower || !hand) return 'unreachable';
         turnRoot.updateMatrixWorld(true);
-        return solveVrmArmReach(upper, lower, hand, reachTarget);
+        // The desktop camera is orthographic, so only x/y affect visible
+        // contact. Match depth to the live fingertip on every frame instead
+        // of spending arm reach on an invisible camera-axis offset.
+        const contactPlaneTarget = reachTarget.clone();
+        contactPlaneTarget.z = hand.getWorldPosition(new THREE.Vector3()).z;
+        return solveVrmArmReach(upper, lower, hand, contactPlaneTarget);
       }
       // Observer renders from raw Mixamo bones. Apply the front-facing typing
       // glance after every VRM update so animations cannot cancel it.

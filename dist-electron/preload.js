@@ -89,6 +89,7 @@ const api = {
         gestureComplete: (actionId, reached) => electron_1.ipcRenderer.send('spatial:gesture-complete', actionId, reached),
     },
     window: {
+        focus: () => electron_1.ipcRenderer.send('window:focus'),
         moveBy: (x, y) => electron_1.ipcRenderer.send('window:move-by', x, y),
         setDragging: (active) => electron_1.ipcRenderer.send('window:drag-state', active),
         setInteractionPaused: (active) => electron_1.ipcRenderer.send('window:interaction-paused', active),

@@ -4,6 +4,7 @@ const { EmbodiedApplicationLauncher } = require('../dist-electron/spatial/applic
 let stage = 'taskbar';
 let query = '';
 let secondaryOnly = false;
+let searchFieldAvailable = true;
 const actions = [];
 const pointerFallbackStages = [];
 const targetHandles = [];
@@ -23,7 +24,7 @@ const automation = {
     if (request.operation === 'controls') {
       if (request.handle === 10 && !secondaryOnly) return { Ok: true, Data: [{ name: 'Search', automationId: 'SearchButton', controlType: 'ControlType.Button', visible: true, enabled: true, bounds: { X: 10, Y: 10, Width: 40, Height: 40 } }] };
       if (request.handle === 11 && secondaryOnly) return { Ok: true, Data: [{ name: 'Start', automationId: 'StartButton', controlType: 'ControlType.Button', visible: true, enabled: true, bounds: { X: 10, Y: 10, Width: 40, Height: 40 } }] };
-      if (request.handle === 20 && stage === 'search') return { Ok: true, Data: [{ name: 'Search', automationId: 'SearchTextBox', controlType: 'ControlType.Edit', visible: true, enabled: true, bounds: { X: 100, Y: 40, Width: 500, Height: 40 } }] };
+      if (request.handle === 20 && stage === 'search' && searchFieldAvailable) return { Ok: true, Data: [{ name: 'Search', automationId: 'SearchTextBox', controlType: 'ControlType.Edit', visible: true, enabled: true, bounds: { X: 100, Y: 40, Width: 500, Height: 40 } }] };
       if (request.handle === 20 && stage === 'result') return { Ok: true, Data: [{ name: query.toLocaleLowerCase() === 'vscode' ? 'Visual Studio Code' : 'Excel', automationId: 'AppResult', controlType: 'ControlType.ListItem', visible: true, enabled: true, invokable: true, bounds: { X: 100, Y: 120, Width: 500, Height: 64 } }] };
       return { Ok: true, Data: [] };
     }
@@ -56,7 +57,12 @@ async function run() {
   const secondaryResult = await new EmbodiedApplicationLauncher(automation, async (_id, input, action) => { targetHandles.push(input.handle); return action(); }).launch('Excel', 'secondary', new AbortController().signal);
   assert.equal(secondaryResult.ok, true, secondaryResult.message);
   assert.equal(targetHandles[0], 11, 'When Search is absent from the primary taskbar, a live Start control from the secondary taskbar is discovered.');
-  secondaryOnly = false; stage = 'taskbar'; query = ''; actions.length = 0; pointerFallbackStages.length = 0;
+  secondaryOnly = false; stage = 'taskbar'; query = ''; actions.length = 0; pointerFallbackStages.length = 0; searchFieldAvailable = false;
+  const fallbackResult = await new EmbodiedApplicationLauncher(automation, async (actionId, _input, action) => { actions.push(actionId); return action(); }).launch('Excel', 'fallback', new AbortController().signal);
+  assert.equal(fallbackResult.ok, true, fallbackResult.message);
+  assert.match(fallbackResult.message, /registered application handler will launch and independently verify Excel/);
+  assert.equal(actions.length, 1, 'A discovered launcher contact may hand off to the existing verified application handler when Windows hides its Search field from UIA.');
+  searchFieldAvailable = true; stage = 'taskbar'; query = ''; actions.length = 0; pointerFallbackStages.length = 0;
   const aliasResult = await new EmbodiedApplicationLauncher(automation, async (_id, _input, action) => action()).launch('vscode', 'alias', new AbortController().signal);
   assert.equal(aliasResult.ok, true, aliasResult.message);
   assert.equal(query, 'vscode');

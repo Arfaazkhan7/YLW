@@ -88,6 +88,7 @@ const api = {
     gestureComplete: (actionId: string, reached: boolean) => ipcRenderer.send('spatial:gesture-complete', actionId, reached),
   },
   window: {
+    focus: () => ipcRenderer.send('window:focus'),
     moveBy: (x: number, y: number) => ipcRenderer.send('window:move-by', x, y),
     setDragging: (active: boolean) => ipcRenderer.send('window:drag-state', active),
     setInteractionPaused: (active: boolean) => ipcRenderer.send('window:interaction-paused', active),

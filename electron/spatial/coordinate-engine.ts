@@ -25,7 +25,10 @@ export class SpatialCoordinateEngine {
     const display = this.displayFor(targetBounds) ?? screen.getPrimaryDisplay();
     const center = { x: targetBounds.x + targetBounds.width / 2, y: targetBounds.y + targetBounds.height / 2 };
     const reservedAreaTarget = !inside(display.workArea, targetBounds);
-    const approachSpacing = reservedAreaTarget ? 0 : spacing;
+    // Edge-mounted controls still need a physical gap for Observer's hand to
+    // reach them. Standing directly on the taskbar placed the hand below the
+    // screen and made a verified contact impossible.
+    const approachSpacing = spacing;
     const dx = center.x - observer.x; const dy = center.y - observer.y; const length = Math.max(1, Math.hypot(dx, dy));
     const desired = { x: center.x - dx / length * approachSpacing, y: center.y - dy / length * approachSpacing };
     const destination = reservedAreaTarget

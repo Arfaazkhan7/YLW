@@ -22,7 +22,11 @@ export function solveVrmArmReach(
 
   const joints = [lowerArm, upperArm];
   const maxStep = 0.18;
-  for (let iteration = 0; iteration < 3; iteration += 1) {
+  // A window caption can sit near the desktop edge, leaving Observer's hand
+  // much farther from the target than a taskbar control. Let the existing CCD
+  // solver converge through several small, stable joint rotations before the
+  // contact gate decides the target is unreachable.
+  for (let iteration = 0; iteration < 16; iteration += 1) {
     contactPoint.updateWorldMatrix(true, false);
     if (contactPoint.getWorldPosition(new THREE.Vector3()).distanceTo(target) <= tolerance) return 'reached';
     for (const joint of joints) {

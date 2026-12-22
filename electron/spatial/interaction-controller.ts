@@ -46,6 +46,10 @@ export class LocalInteractionController {
   align(): InteractionState { return this.advance('ALIGN_WITH_TARGET', 'Aligning beside target.'); }
   look(): InteractionState { return this.advance('LOOK_AT_TARGET', 'Looking at target.'); }
   gesture(): InteractionState { return this.advance('REACH_OR_GESTURE', 'Using a safe acknowledgement gesture.'); }
+  beginAutomationAction(taskId: string, message: string): InteractionState {
+    this.set({ taskId, phase: 'EXECUTE_APPROVED_ACTION', message });
+    return this.state;
+  }
   actionRequested(): InteractionState { return this.advance('EXECUTE_APPROVED_ACTION', 'Waiting for an approved local skill result.'); }
   verify(): InteractionState { return this.advance('VERIFY_RESULT', 'Verifying local task result.'); }
   complete(message: string): InteractionState { this.set({ ...this.state, phase: 'REACTION', message }); this.set({ phase: 'IDLE', message: 'Idle.' }); return this.state; }

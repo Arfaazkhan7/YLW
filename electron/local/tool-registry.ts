@@ -1,4 +1,4 @@
-import type { LocalToolDefinition, Permission, PolicyDecision, ToolRisk } from './types';
+﻿import type { LocalToolDefinition, Permission, PolicyDecision, ToolRisk } from './types';
 
 type ToolInput = Record<string, unknown>;
 type MockResult = { status: 'mocked'; toolId: string; message: string };
@@ -25,7 +25,7 @@ const safeHandle = (value: unknown): boolean => typeof value === 'number' && Num
 const targetInput = (value: unknown): boolean => object(value) && (
   (text(value.automationId) && (value.automationId as string).length <= 256)
   || (text(value.name) && (value.name as string).length <= 256)
-  || ['button', 'checkbox', 'edit', 'hyperlink', 'listitem', 'menuitem', 'tabitem', 'text', 'window'].includes(String(value.controlType))
+  || ['button', 'checkbox', 'document', 'edit', 'hyperlink', 'listitem', 'menuitem', 'tabitem', 'text', 'window'].includes(String(value.controlType))
 );
 const optionalHandle = (value: ToolInput): boolean => value.handle === undefined || safeHandle(value.handle);
 const automationInspection = (value: unknown): boolean => object(value) && optionalHandle(value) && (value.maxElements === undefined || (safeHandle(value.maxElements) && (value.maxElements as number) <= 200));
@@ -50,7 +50,7 @@ const automationKeyChord = (value: unknown): boolean => {
 const inputSchemas: Record<string, string> = {
   'application.open': '{application:string}', 'application.open-project': '{path:string}', 'application.discover': '{}', 'application.list-windows': '{}',
   'perception.capture-screen': '{}', 'application.switch': '{application:string}', 'application.close': '{application:string}',
-  'browser.open-public': '{url:http-or-https URL,browser?:chrome|edge,profileId?:safe profile name}', 'browser.discover-profiles': '{browser?:chrome|edge}',
+  'browser.open-public': '{url:http-or-https URL,browser?:chrome|edge,profileId?:safe profile name}', 'browser.discover-profiles': '{browser?:chrome|edge,select?:boolean}',
   'browser.list-tabs': '{browser:chrome|edge,handle?:positive window handle}', 'browser.new-tab': '{browser:chrome|edge,handle?:positive window handle}',
   'browser.navigate': '{browser:chrome|edge,handle?:positive window handle,url:http-or-https URL,expectedTitle?:string}',
   'browser.select-tab': '{browser:chrome|edge,handle?:positive window handle,titlePrefix:string}', 'browser.close-tab': '{browser:chrome|edge,handle?:positive window handle,titlePrefix:string}',
@@ -67,7 +67,7 @@ const inputSchemas: Record<string, string> = {
   'system.volume': '{level:number 0..100}', 'system.info': '{}', 'system.open-settings': '{page:system|display|sound|network|wifi|bluetooth|apps|storage|windows-update|privacy}',
   'notification.show': '{title:string,body:string}', 'automation.inspect-foreground': '{handle?:positive window handle,maxElements?:1..200}',
   'automation.inspect-screen': '{handle?:positive window handle,maxElements?:1..200}', 'automation.inspect-controls': '{handle?:positive window handle,maxElements?:1..200}',
-  'automation.focus-window': '{handle?:positive window handle}', 'automation.invoke': '{target:{automationId?:string,name?:string,controlType?:supported type},verification:{target,one of name|value|selected}}',
+  'automation.focus-window': '{handle?:positive window handle,target:accessible window}', 'automation.invoke': '{target:{automationId?:string,name?:string,controlType?:supported type},verification:{target,one of name|value|selected}}',
   'automation.set-value': '{target:{automationId?:string,name?:string,controlType?:supported type},text:string,verification:{target,one of name|value|selected}}',
   'automation.scroll': '{handle?:positive window handle,target?:accessible target,direction?:up|down|left|right,amount?:small|large}',
   'automation.select-tab': '{handle?:positive window handle,target:accessible target}', 'automation.window-state': '{handle?:positive window handle,target:accessible target,windowState:minimize|maximize|normal}',
@@ -80,7 +80,7 @@ const inputSchemas: Record<string, string> = {
 };
 
 const definitions: LocalToolDefinition[] = [
-  tool('application.open', 'Open approved application through Windows Search', 'application-control', 'confirmation', appInput),
+  tool('application.open', 'Open an installed application through the verified Windows launcher', 'application-control', 'low', appInput),
   tool('application.open-project', 'Open an approved project in Visual Studio Code', 'application-control', 'low', pathInput),
   tool('application.discover', 'Discover registered or running applications', 'application-control', 'low', (value) => object(value)),
   tool('application.list-windows', 'List visible local windows', 'application-control', 'low', (value) => object(value)),
@@ -90,13 +90,13 @@ const definitions: LocalToolDefinition[] = [
   tool('browser.open-public', 'Open public website', 'browser-automation', 'low', browserOpenInput),
   tool('browser.discover-profiles', 'List local Chrome and Edge profile identifiers', 'browser-automation', 'permission', (value) => object(value)),
   tool('browser.list-tabs', 'List accessible browser tabs', 'browser-automation', 'permission', browserInput),
-  tool('browser.new-tab', 'Open a blank browser tab', 'browser-automation', 'confirmation', browserInput),
-  tool('browser.navigate', 'Navigate an identified browser window through its visible address bar', 'browser-automation', 'confirmation', (value) => browserInput(value) && urlInput(value) && ((value as ToolInput).expectedTitle === undefined || (text((value as ToolInput).expectedTitle) && String((value as ToolInput).expectedTitle).length <= 100))),
-  tool('browser.select-tab', 'Select a uniquely identified browser tab', 'browser-automation', 'confirmation', browserTabInput),
+  tool('browser.new-tab', 'Open a blank browser tab', 'browser-automation', 'permission', browserInput),
+  tool('browser.navigate', 'Navigate an identified browser window through its visible address bar', 'browser-automation', 'permission', (value) => browserInput(value) && urlInput(value) && ((value as ToolInput).expectedTitle === undefined || (text((value as ToolInput).expectedTitle) && String((value as ToolInput).expectedTitle).length <= 100))),
+  tool('browser.select-tab', 'Select a uniquely identified browser tab', 'browser-automation', 'permission', browserTabInput),
   tool('browser.close-tab', 'Close a uniquely identified browser tab', 'browser-automation', 'confirmation', browserTabInput),
-  tool('browser.youtube-search', 'Search public YouTube results through the visible browser address bar', 'browser-automation', 'confirmation', (value) => browserInput(value) && publicVideoText((value as ToolInput).query), 30_000),
-  tool('browser.youtube-play-first', 'Play the first visible public YouTube search result through its accessible control', 'browser-automation', 'confirmation', browserInput, 30_000),
-  tool('browser.youtube-play-video', 'Open a uniquely identified public YouTube video through its accessible control', 'browser-automation', 'confirmation', (value) => browserInput(value) && publicVideoText((value as ToolInput).titlePrefix), 30_000),
+  tool('browser.youtube-search', 'Search public YouTube results through the visible browser address bar', 'browser-automation', 'permission', (value) => browserInput(value) && publicVideoText((value as ToolInput).query), 30_000),
+  tool('browser.youtube-play-first', 'Play the first visible public YouTube search result through its accessible control', 'browser-automation', 'permission', browserInput, 30_000),
+  tool('browser.youtube-play-video', 'Open a uniquely identified public YouTube video through its accessible control', 'browser-automation', 'permission', (value) => browserInput(value) && publicVideoText((value as ToolInput).titlePrefix), 30_000),
   tool('browser.youtube-latest', 'Find and play the latest visible video from a unique public channel', 'browser-automation', 'permission', (value) => browserInput(value) && publicVideoText((value as ToolInput).channel), 60_000),
   tool('media.current', 'Read the current Windows media session', 'media-awareness', 'permission', object),
   tool('media.play', 'Play the current Windows media session', 'media-awareness', 'permission', object),
@@ -120,25 +120,23 @@ const definitions: LocalToolDefinition[] = [
   tool('system.info', 'Read local CPU and RAM information', 'system-control', 'low', (value) => object(value)),
   tool('system.open-settings', 'Open an approved Windows Settings page and verify its window', 'system-control', 'low', settingsPageInput),
   tool('notification.show', 'Show desktop notification', 'application-control', 'low', notificationInput),
-  // Generic UI invocation and text entry can submit or alter data. They are
-  // deliberately confirmation-gated even though the native helper validates
-  // patterns and never accepts screen coordinates or shell commands.
+  // The policy engine authorizes ordinary UI actions automatically and raises
+  // confirmation only when the requested operation or grounded target is risky.
   tool('automation.inspect-foreground', 'Inspect foreground window metadata', 'application-control', 'low', automationInspection),
   tool('automation.inspect-screen', 'Inspect accessible controls in the foreground window on explicit request', 'application-control', 'permission', automationInspection),
   tool('automation.inspect-controls', 'Inspect accessible controls in a window', 'application-control', 'permission', automationInspection),
-  tool('automation.focus-window', 'Focus an accessible window', 'application-control', 'low', (value) => object(value) && optionalHandle(value)),
-  tool('automation.invoke', 'Invoke an identified accessible control and verify the requested postcondition', 'application-control', 'confirmation', automationInvoke),
-  tool('automation.set-value', 'Enter text into an identified non-sensitive control', 'application-control', 'confirmation', automationValue),
-  tool('automation.scroll', 'Scroll an identified accessible control', 'application-control', 'confirmation', automationScroll),
-  // Selecting an application tab can trigger a state-changing action just like
-  // a mouse click, so it always receives its own confirmation.
-  tool('automation.select-tab', 'Select an identified accessible tab', 'application-control', 'confirmation', automationTarget),
-  tool('automation.window-state', 'Change an identified window state', 'application-control', 'confirmation', automationWindowState),
-  tool('automation.move-pointer', 'Move the Windows pointer to the center of a freshly located accessible control', 'application-control', 'confirmation', automationTarget),
-  tool('automation.click', 'Click a freshly located accessible control and verify the requested postcondition', 'application-control', 'confirmation', automationClick),
-  tool('automation.drag-drop', 'Drag between freshly located accessible controls and verify the requested postcondition', 'application-control', 'confirmation', automationDragDrop),
-  tool('automation.key-chord', 'Send an allowed keyboard chord within the observed foreground application and verify the requested postcondition', 'application-control', 'confirmation', automationKeyChord),
-  tool('system.sensitive', 'Sensitive system operation', 'system-control', 'confirmation', object),
+  tool('automation.focus-window', 'Focus an accessible window', 'application-control', 'permission', automationTarget),
+  tool('automation.invoke', 'Invoke an identified accessible control and verify the requested postcondition', 'application-control', 'permission', automationInvoke),
+  tool('automation.set-value', 'Enter text into an identified non-sensitive control', 'application-control', 'permission', automationValue),
+  tool('automation.scroll', 'Scroll an identified accessible control', 'application-control', 'permission', automationScroll),
+  // Tab selection still requires Observer contact and fresh target grounding.
+  tool('automation.select-tab', 'Select an identified accessible tab', 'application-control', 'permission', automationTarget),
+  tool('automation.window-state', 'Change an identified window state', 'application-control', 'permission', automationWindowState),
+  tool('automation.move-pointer', 'Move the Windows pointer to the center of a freshly located accessible control', 'application-control', 'permission', automationTarget),
+  tool('automation.click', 'Click a freshly located accessible control and verify the requested postcondition', 'application-control', 'permission', automationClick),
+  tool('automation.drag-drop', 'Drag between freshly located accessible controls and verify the requested postcondition', 'application-control', 'permission', automationDragDrop),
+  tool('automation.key-chord', 'Send an allowed keyboard chord within the observed foreground application and verify the requested postcondition', 'application-control', 'permission', automationKeyChord),
+  tool('system.sensitive', 'Sensitive system operation', 'system-control', 'blocked', object),
   tool('reminder.create', 'Create local reminder', 'application-control', 'permission', (value) => object(value) && text(value.title) && typeof value.dueAt === 'number' && Number.isSafeInteger(value.dueAt) && (value.recurrence === undefined || value.recurrence === 'daily')),
   tool('reminder.list', 'List local reminders', 'application-control', 'low', object),
   tool('reminder.edit', 'Edit local reminder', 'application-control', 'permission', (value) => object(value) && text(value.id) && text(value.title) && typeof value.dueAt === 'number' && Number.isSafeInteger(value.dueAt) && (value.recurrence === undefined || value.recurrence === 'daily')),

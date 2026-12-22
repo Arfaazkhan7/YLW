@@ -38,6 +38,16 @@ export class LocalIntentRouter {
   private classifyStep(text: string): LocalIntent {
     const lower = text.toLowerCase();
     const entities = extractEntities(text);
+    const windowState = text.match(/\b(maximize|minimize|restore)\s+(?:the\s+)?(.+?)\s*[.!?]*$/i);
+    if (windowState) {
+      const application = windowState[2]
+        .replace(/\s+to\s+(?:its\s+)?(?:normal|default|previous|regular|original)\b[\s\S]*$/i, '')
+        .replace(/\s+(?:window|app|application|program)$/i, '')
+        .replace(/^(?:the\s+)?/i, '')
+        .trim();
+      const target = /^(?:window|app|application|program)$/i.test(application) ? undefined : application;
+      return make('application-control', .92, { ...entities, ...(target ? { application: target } : {}), action: windowState[1].toLowerCase() }, false);
+    }
     const supportedApplication = text.match(/\b(open|launch|start|run|close|quit|switch\s+to|focus)\s+(?:the\s+)?(file\s+explorer|vs\s*code|vscode|calculator|notepad|explorer|chrome|edge|calc)\b/i);
     const applicationIsTabTarget = supportedApplication && /^\s+tabs?\b/i.test(text.slice((supportedApplication.index ?? 0) + supportedApplication[0].length));
     if (supportedApplication && !applicationIsTabTarget) {
@@ -84,11 +94,14 @@ export class LocalIntentRouter {
     if (/^(?:ylw[, ]*)?(?:please\s+)?(?:remember that|forget memory|what do you remember|list memories|show memories)\b/i.test(text)) {
       return this.ambiguous('Private memory commands are handled locally. Open AI settings to review saved items.');
     }
-    if (/^(?:ylw[, ]*)?(?:please\s+)?(?:what(?:'s| is) playing|(?:show|check|current) media(?: status| session)?|(?:play|resume|pause|toggle) (?:the )?(?:media|music|playback))\??$/i.test(text)) {
+    if (/^(?:ylw[, ]*)?(?:please\s+)?(?:what(?:'s| is) playing(?: right now| currently)?|(?:show|check|current) media(?: status| session)?|(?:play|resume|pause|toggle) (?:the )?(?:media|music|playback))\??$/i.test(text)) {
       const action = /\b(pause)\b/i.test(text) ? 'media-pause'
         : /\b(play|resume)\b/i.test(text) && !/\bplaying\b/i.test(text) ? 'media-play'
           : /\btoggle\b/i.test(text) ? 'media-toggle' : 'media-current';
       return make('system-operation', .95, { action }, false);
+    }
+    if (/\b(?:show|display|report|list)\b.*\b(?:system|computer)\s+(?:information|details|specs?)\b|\bwhat\s+(?:are|is)\s+(?:my|the)\s+(?:system|computer)\s+specs?\b/i.test(text)) {
+      return make('system-operation', .9, { action: 'system-info' }, false);
     }
     if (/\b(?:youtube|yeah\s+tube|you\s+tube)\b/i.test(text)) {
       if (/\bwhat(?:'s| is) playing\b/i.test(text)) return make('system-operation', .9, { action: 'media-current' }, false);
@@ -111,8 +124,8 @@ export class LocalIntentRouter {
     if (/\b(?:what(?:'s| is)?\s+)?(?:on|in)\s+(?:my\s+)?screen\b/i.test(lower)) {
       return make('application-control', .92, { ...entities, action: 'capture-screen' }, false);
     }
-    if (/\b(?:take|capture)\s+(?:a\s+)?(?:screen\s?shot|screenshot)\b|\b(?:look at|read|inspect)\s+(?:the\s+)?screen\b/i.test(lower)) return make('application-control', .9, { ...entities, action: 'capture-screen' }, false);
-    if (/\bwhat\s+(?:app|window)\s+(?:is\s+)?(?:open|active|showing)\b/i.test(lower)) {
+    if (/\b(?:take|capture)\s+(?:a\s+)?(?:screen\s?shot|screenshot)\b|\b(?:look at|read|inspect)\s+(?:the\s+)?screen\b|\b(?:read|transcribe|extract|quote)\b.*\b(?:text|words?)\b.*\b(?:visible|shown|current|screen|display)\b/i.test(lower)) return make('application-control', .9, { ...entities, action: 'capture-screen' }, false);
+    if (/\bwhat\s+(?:app|application|window)\s+(?:is\s+)?(?:(?:currently|now)\s+)?(?:in\s+the\s+foreground|open|active|showing)\b|\bwhat\s+(?:app|window)\s+(?:is\s+)?(?:open|active|showing)\b/i.test(lower)) {
       return make('application-control', .92, { ...entities, action: 'inspect-foreground' }, false);
     }
     if (/\b(?:play|watch)\s+(?:the\s+)?(?:latest|first|top)\s+(?:video|result)\b/i.test(text)) {
@@ -138,7 +151,7 @@ export class LocalIntentRouter {
     }
     const settingsRequest = lower.match(/\b(?:open|show|go to)\s+(?:the\s+)?([a-z -]{2,32}?)\s+settings\b/i);
     if (settingsRequest) {
-      const pageName = settingsRequest[1].trim().replace(/\s+/g, ' ');
+      const pageName = settingsRequest[1].trim().replace(/\s+/g, ' ').replace(/^windows\s+/i, '');
       const settingsPages: Record<string, NonNullable<LocalEntities['settingsPage']>> = { system: 'system', about: 'system', display: 'display', screen: 'display', sound: 'sound', audio: 'sound', network: 'network', internet: 'network', wifi: 'wifi', 'wi-fi': 'wifi', wireless: 'wifi', bluetooth: 'bluetooth', apps: 'apps', applications: 'apps', storage: 'storage', update: 'windows-update', 'windows update': 'windows-update', privacy: 'privacy' };
       const settingsPage = settingsPages[pageName];
       if (settingsPage) return make('system-operation', .92, { action: 'open-settings', settingsPage }, false);
@@ -147,7 +160,7 @@ export class LocalIntentRouter {
     if (/\b(?:inspect|show|list)\b.*\b(?:accessible )?(?:controls?|current window|active window)\b|(?:current|active) window.*\b(?:controls?|inspect)\b/i.test(lower)) {
       return make('application-control', .9, { ...entities, action: /controls?/i.test(lower) ? 'inspect-controls' : 'inspect-foreground' }, false);
     }
-    if (/\bfocus\s+(?:the )?(?:current|active) window\b/i.test(lower)) return make('application-control', .86, { ...entities, action: 'focus-window' }, false);
+    if (/\bfocus\s+(?:the\s+)?(?:current|active|foreground)(?:\s+foreground)?\s+window\b/i.test(lower)) return make('application-control', .9, { action: 'inspect-foreground' }, false);
     if (/\b(minimize|maximize|restore)\s+(?:the\s+)?(?:current|active)\s+window\b/i.test(lower)) return make('application-control', .88, { ...entities, action: lower.match(/\b(minimize|maximize|restore)\b/)?.[0] }, false);
     if (/\b(?:tabs?|new tab)\b/i.test(lower)) {
       const action = /\b(?:list|show)\b/i.test(lower) ? 'list-tabs'
@@ -157,7 +170,7 @@ export class LocalIntentRouter {
       if (action) return make('browser-operation', entities.browser && (!['close-tab', 'select-tab'].includes(action) || entities.tabTitlePrefix) ? .9 : .5, { ...entities, action }, false, !entities.browser ? 'Which browser: Chrome or Edge?' : 'Which tab title should I use?');
     }
     if (/\b(?:navigate|go to)\b/i.test(lower) && entities.website) return make('browser-operation', entities.browser ? .9 : .5, { ...entities, action: 'navigate' }, false, 'Which browser: Chrome or Edge?');
-    if (/\b(?:list|show)\s+(?:open\s+|running\s+|visible\s+)?windows\b/i.test(lower)) return make('application-control', .9, { action: 'list-windows' }, false);
+    if (/\b(?:list|show)\b.*\bwindows\b/i.test(lower)) return make('application-control', .9, { action: 'list-windows' }, false);
     if (/\b(?:switch to|focus)\s+(?:the\s+)?(?:app\s+|application\s+)?[\w .-]{2,50}/i.test(lower) && entities.application) return make('application-control', .87, { ...entities, action: 'switch' }, false);
     if (/\b(?:list|show|find)\b.*\b(?:browser )?profiles?\b|\bbrowser profiles?\b/i.test(lower)) return make('browser-operation', .9, { ...entities, action: 'discover-profiles' }, false);
     if (/\b(browser|website|web site|url|google|search web|tab)\b|website|browser|google la/i.test(lower) || (Boolean(entities.website) && !/\b(file|folder|directory)\b/.test(lower))) return make('browser-operation', .86, { ...entities, action: lower.includes('search') || lower.includes('google') ? 'search-web' : 'open-website' }, false);
@@ -165,7 +178,8 @@ export class LocalIntentRouter {
       const operation = /\b(find|search|thedu)\b/i.test(lower) || lower.includes('தேடு') ? 'file-search' : 'file-operation';
       const word = commandWord(lower, ['find', 'search', 'delete', 'remove', 'copy', 'move', 'rename', 'create', 'read', 'open', 'download']);
       if (!entities.fileType && !entities.fileName) {
-        const target = text.match(/\b(?:find|search|open)\s+(?:my\s+|the\s+|latest\s+)?(.+?)(?:\s+(?:folder|file|document|directory))?\s*$/i)?.[1]?.trim();
+        const searchText = text.replace(/\s+in\s+(?:my\s+)?approved\s+(?:YLW\s+)?(?:folders|directories)\s*[.!?]*$/i, '');
+        const target = searchText.match(/\b(?:find|search|open)\s+(?:(?:a|an|my|the|latest)\s+)?(.+?)(?:\s+(?:folder|file|document|directory))?\s*[.!?]*$/i)?.[1]?.trim();
         if (target && !/^(?:it|this|that)$/i.test(target)) entities.fileName = target;
       }
       const action = word === 'create' && /\bfolder\b/i.test(lower) ? 'create-folder' : word === 'remove' ? 'delete' : word === 'download' ? 'download' : word === 'open' && (entities.fileType || /\bfolder\b/i.test(lower)) ? /\blatest\b/i.test(lower) ? 'open-latest' : 'open-matching' : word;
@@ -216,13 +230,16 @@ function normalizeEnglishComputerIntent(text: string): string {
   const leading = value.match(/^(\s*)([a-z]{3,20})([\s\S]*)$/i);
   if (leading) {
     const word = leading[2]; const lower = word.toLowerCase();
-    if (!commandWords.includes(lower)) {
+    const startsWithQuestionWord = /^(?:how|what|why|when|where|who|which|do|does|did|is|are|can|could|would|will|have|has)\b/i.test(value);
+    if (!commandWords.includes(lower) && !startsWithQuestionWord) {
     const ranked = commandWords.map((candidate) => ({ candidate, distance: editDistance(lower, candidate) })).sort((a, b) => a.distance - b.distance);
     const maximumDistance = lower.length <= 5 ? 1 : 2;
       if (ranked[0].distance <= maximumDistance && ranked[0].distance < ranked[1].distance) value = `${leading[1]}${ranked[0].candidate}${leading[3]}`;
     }
   }
   value = value.replace(/\bcalc\b/gi, 'calculator').replace(/\bcalclator\b/gi, 'calculator');
+  value = value.replace(/\bswitch\s+(?:the\s+)?(?:foreground|active(?:\s+window)?)\s+to\b/i, 'switch to');
+  value = value.replace(/\bbring\s+(?:the\s+)?(.+?)\s+(?:back\s+)?(?:to\s+the\s+)?(?:front|foreground)\b/i, 'switch to $1');
   value = value
     .replace(/\b(?:make|build|generate|produce)\b(?=\s+(?:me\s+)?(?:(?:a|an|the)\s+)?(?:folder|directory|file|document|spreadsheet|workbook|presentation|pdf|word|excel|powerpoint)\b)/gi, 'create')
     .replace(/\bduplicate\b/gi, 'copy')
@@ -297,6 +314,11 @@ function make(kind: LocalIntentKind, confidence: number, entities: LocalEntities
 function isTask(kind: LocalIntentKind): boolean { return ['file-search', 'file-operation', 'application-control', 'browser-operation', 'system-operation', 'reminder', 'ambiguous-task', 'unsupported'].includes(kind); }
 function splitSteps(text: string): string[] { return text.split(/\band\s+then\b|\b(?:then|after that|apram|appuram)\b|\band\s+(?=(?:open|launch|start|run|close|quit|switch|find|search|play|pause|resume|create|copy|move|rename)\b)/i).map((part) => part.trim()).filter(Boolean).slice(0, 7); }
 function commandWord(text: string, words: string[]): string | undefined { return words.find((word) => new RegExp(`\\b${word}\\b`, 'i').test(text)); }
+function isConceptualQuestion(text: string): boolean {
+  const value = text.trim();
+  return /^(?:(?:can|could|would|will)\s+(?:you|u)\s+)?(?:explain|describe|tell me)\s+(?:how|what|why)\b/i.test(value)
+    || /^(?:how|what|why)\s+(?:does|do|is|are|can|could|would)\b/i.test(value);
+}
 function spreadsheetColumn(value: number): string { let output = ''; while (value > 0) { value -= 1; output = String.fromCharCode(65 + value % 26) + output; value = Math.floor(value / 26); } return output; }
 function extractEntities(text: string): LocalEntities {
   const entities: LocalEntities = {};
@@ -322,9 +344,18 @@ function extractEntities(text: string): LocalEntities {
   const fileType = text.match(/\b(pdf|document|presentation|spreadsheet|image|video|audio|excel|powerpoint|word|docx|xlsx|pptx)\b/i)?.[1]?.toLowerCase();
   if (fileType) entities.fileType = ({ excel: 'xlsx', powerpoint: 'pptx', presentation: 'pptx', spreadsheet: 'xlsx' } as Record<string, string>)[fileType] ?? fileType;
   const named = text.match(/\b(?:file|folder|app(?:lication)?)\s+(?:named\s+)?["']?([^"'.,]+)["']?/i);
-  if (named && !quotedPaths[0]) { if (/folder/i.test(named[0])) entities.folder = named[1].trim(); else if (/app/i.test(named[0])) entities.application = named[1].trim(); else entities.fileName = named[1].trim(); }
+  if (named && !quotedPaths[0] && !/^(?:in|from|under|inside|within|of|on|for|with)\b/i.test(named[1].trim())) { if (/folder/i.test(named[0])) entities.folder = named[1].trim(); else if (/app/i.test(named[0])) entities.application = named[1].trim(); else entities.fileName = named[1].trim(); }
   const app = text.match(/\b(?:open|launch|start|run|close|quit|switch to|focus)\s+([\w .-]{2,50})/i);
-  if (app && !entities.application) entities.application = app[1].replace(/^(?:the\s+)?(?:app(?:lication)?\s+)?/i, '').replace(/\b(?:app|application|program)\b/gi, '').replace(/[.,!?]+$/g, '').trim();
+  if (app && !entities.application) {
+    const candidate = app[1];
+    const goalTail = candidate.search(/\s+(?:and|so|then|while)\s+(?:(?:please|just)\s+)?(?:a|an|the|it|its|this|that|leave|keep|make|ensure|show|display|put|have|save|search|go|navigate|maximize|minimize|restore|focus|switch|use|create)\b/i);
+    const applicationName = (goalTail >= 0 ? candidate.slice(0, goalTail) : candidate)
+      .replace(/^(?:the\s+)?(?:app(?:lication)?\s+)?/i, '')
+      .replace(/\b(?:app|application|program)\b/gi, '')
+      .replace(/[.,!?]+$/g, '')
+      .trim();
+    if (applicationName) entities.application = applicationName;
+  }
   const query = text.match(/\b(?:search(?: for)?|google)\s+(.+)/i);
   if (query) entities.searchQuery = query[1].trim();
   return entities;

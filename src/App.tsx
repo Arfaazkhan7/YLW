@@ -75,6 +75,7 @@ export default function App() {
   const settingsPopoverRef = useRef<HTMLElement>(null);
   const animationPanelRef = useRef<HTMLElement>(null);
   const chatComposerRef = useRef<HTMLElement>(null);
+  const chatInputRowRef = useRef<HTMLDivElement>(null);
   const aiSettingsRef = useRef<HTMLElement>(null);
   const privacyDashboardRef = useRef<HTMLElement>(null);
   const palmChatRef = useRef<HTMLButtonElement>(null);
@@ -198,6 +199,12 @@ export default function App() {
         setSpatialReachCue(null);
         setRoutinePauseUntil(Date.now() + 500);
       }
+      if (state.phase === 'EXECUTE_APPROVED_ACTION' && state.message.startsWith('Automation Mode selected.')) {
+        setSpatialReachCue(null);
+        setRoutinePauseUntil(Date.now() + 12000);
+        issueAnimation('play', CHAT_ANIMATION, true);
+        return;
+      }
       if (state.phase === 'CANCELLED') {
         setSpatialReachCue(null);
         return;
@@ -289,8 +296,8 @@ export default function App() {
   useEffect(() => {
     const dismissTransientUi = () => {
       // Native permission dialogs blur the overlay while a chat task is still
-      // running. Keep its composer and result visible until that request ends.
-      if (!activeChatRequest.current) setChatOpen(false);
+      // running. Keep the chat surface available across focus changes as well;
+      // its input regions are click-through everywhere outside the composer.
       setIsTyping(false);
       setPalmMenuOpen(false);
       setSettingsOpen(false);
@@ -305,7 +312,7 @@ export default function App() {
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
-      const regions = [settingsPopoverRef.current, animationPanelRef.current, chatComposerRef.current, aiSettingsRef.current, privacyDashboardRef.current, palmChatRef.current, palmOptionsRef.current]
+      const regions = [settingsPopoverRef.current, animationPanelRef.current, chatComposerRef.current, chatInputRowRef.current, aiSettingsRef.current, privacyDashboardRef.current, palmChatRef.current, palmOptionsRef.current]
         .filter((element): element is HTMLElement => Boolean(element))
         .map((element) => {
           const rect = element.getBoundingClientRect();
@@ -314,7 +321,7 @@ export default function App() {
       window.ylw.window.setInteractionRegions(regions);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [aiSettingsOpen, animationPanelOpen, avatarPosition, chatOpen, palmMenuOpen, palmPositions, privacyDashboardOpen, settingsOpen]);
+  }, [aiSettingsOpen, animationPanelOpen, avatarPosition, chatBusy, chatMessages, chatOpen, listening, palmMenuOpen, palmPositions, privacyDashboardOpen, settingsOpen]);
 
   // The companion always stays at its current desktop position. This routine
   // uses only downloaded VRMA clips: idle, held crossed arms, then sit-down.
@@ -475,7 +482,7 @@ export default function App() {
     setDragEnabled(false);
   };
 
-  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'mediaAwarenessEnabled' | 'watchTogetherEnabled' | 'activeWindowAwarenessEnabled' | 'focusModeEnabled' | 'interactionFrequency' | 'applicationControlEnabled' | 'screenCaptureEnabled' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'pushToTalkShortcut' | 'whisperExecutablePath' | 'whisperModelPath' | 'avatarScale' | 'startWithWindows'>>) => {
+  const updateSettings = (patch: Partial<Pick<YlwSettings, 'clickThrough' | 'autonomousWalking' | 'mouseFollow' | 'mouseFollowSpeed' | 'mouseFollowDistance' | 'geminiBackupEnabled' | 'geminiModel' | 'personality' | 'conversationHistoryEnabled' | 'longTermMemoryEnabled' | 'fileAccessEnabled' | 'browserAutomationEnabled' | 'mediaAwarenessEnabled' | 'watchTogetherEnabled' | 'activeWindowAwarenessEnabled' | 'focusModeEnabled' | 'interactionFrequency' | 'applicationControlEnabled' | 'executionMode' | 'screenCaptureEnabled' | 'visualTaskActionBudget' | 'microphoneAccessEnabled' | 'allowedDirectories' | 'localActivityHistoryEnabled' | 'confirmationPreference' | 'speechEnabled' | 'speechVoiceUri' | 'speechRate' | 'speechVolume' | 'speechMuted' | 'autonomousBehaviourEnabled' | 'quietMode' | 'humourFrequency' | 'pushToTalkShortcut' | 'whisperExecutablePath' | 'whisperModelPath' | 'avatarScale' | 'startWithWindows'>>) => {
     void window.ylw.settings.update(patch).then(setSettings);
   };
   const toggleListening = async () => {
@@ -532,23 +539,26 @@ export default function App() {
       if (memoryResult.handled) return { id, reply: memoryResult.reply ?? '', emotion: 'neutral' as const, intent: 'conversation' as const };
       const task = await window.ylw.tasks.plan(text);
       if (activeChatRequest.current !== id) return null;
-      if (task.status === 'unsupported' && task.title !== 'conversation' && task.title !== 'information' && task.title !== 'reasoning' && task.title !== 'joke') return { id, reply: 'Failed. ' + task.message, emotion: 'curious' as const, intent: 'desktop-task' as const };
+      if (task.status === 'unsupported' && task.title !== 'conversation' && task.title !== 'information' && task.title !== 'reasoning' && task.title !== 'joke') return { id, reply: 'Failed. ' + task.message + taskTraceSummary(task), emotion: 'curious' as const, intent: 'desktop-task' as const };
       if (task.status !== 'unsupported') {
         activeLocalTask.current = task.id;
         if (task.status === 'queued') setChatMessages((previous) => previous.map((message) => message.id === id ? { ...message, text: 'Executing action…' } : message));
         const completed = task.status === 'queued' ? await window.ylw.tasks.execute(task.id) : task;
         if (completed.status === 'awaiting-selection' && completed.choices?.length) {
           setPendingTaskId(completed.id);
-          return { id, reply: completed.message, emotion: 'curious' as const, intent: 'desktop-task' as const, taskId: completed.id, choices: completed.choices };
+          return { id, reply: completed.message + taskTraceSummary(completed), emotion: 'curious' as const, intent: 'desktop-task' as const, taskId: completed.id, choices: completed.choices };
         }
         if (completed.status === 'awaiting-clarification') {
           setPendingTaskId(completed.id);
-          return { id, reply: completed.message, emotion: 'curious' as const, intent: 'desktop-task' as const, taskId: completed.id, awaitingClarification: true };
+          return { id, reply: completed.message + taskTraceSummary(completed), emotion: 'curious' as const, intent: 'desktop-task' as const, taskId: completed.id, awaitingClarification: true };
         }
         const state = completed.status === 'completed' ? 'Successfully completed.' : completed.status === 'partial' ? 'Partially completed.' : completed.status === 'awaiting-confirmation' ? 'Waiting for confirmation.' : completed.status === 'failed' ? 'Failed.' : completed.status === 'cancelled' ? 'Cancelled.' : 'Unable to execute.';
+        const visualMetrics = completed.adaptiveVisual ? visualTaskMetricsSummary(completed) : '';
+        const screenText = requestsScreenText(text) ? capturedScreenText(completed) : undefined;
+        const screenTextSummary = screenText ? `\n\nText recognized on the current screen (${screenText.confidence === undefined ? 'local OCR' : `${Math.round(screenText.confidence)}% local OCR confidence`}):\n${screenText.text}` : '';
         if (completed.status === 'completed') setTaskReaction('success');
         else if (completed.status === 'partial' || completed.status === 'failed') setTaskReaction('problem');
-        return { id, reply: state + ' ' + completed.message, emotion: 'curious' as const, intent: 'desktop-task' as const };
+        return { id, reply: state + ' ' + completed.message + taskTraceSummary(completed) + visualMetrics + screenTextSummary, emotion: 'curious' as const, intent: 'desktop-task' as const };
       }
       return window.ylw.ai.chat({ id, text });
     }).then((response) => {
@@ -596,7 +606,8 @@ export default function App() {
       const state = task.status === 'completed' ? 'Successfully completed.' : task.status === 'partial' ? 'Partially completed.' : waiting ? task.message : `${task.status}.`;
       if (task.status === 'completed') setTaskReaction('success');
       else if (task.status === 'partial' || task.status === 'failed') setTaskReaction('problem');
-      setChatMessages((previous) => previous.map((item) => item.id === id ? { ...item, text: `${state} ${task.message}`, ...(task.choices?.length ? { taskId: task.id, choices: task.choices } : {}), ...(task.status === 'awaiting-clarification' ? { taskId: task.id, awaitingClarification: true } : {}) } : item));
+      const reply = `${state} ${task.message}${taskTraceSummary(task)}`;
+      setChatMessages((previous) => previous.map((item) => item.id === id ? { ...item, text: reply, ...(task.choices?.length ? { taskId: task.id, choices: task.choices } : {}), ...(task.status === 'awaiting-clarification' ? { taskId: task.id, awaitingClarification: true } : {}) } : item));
       if (!settings?.quietMode) speechRef.current?.speak(`${state} ${task.message}`, 0);
     } catch (error) {
       setPendingTaskId(null); say(error instanceof Error ? error.message : 'The task could not continue.');
@@ -612,7 +623,8 @@ export default function App() {
       const state = task.status === 'completed' ? 'Successfully completed.' : task.status === 'partial' ? 'Partially completed.' : task.status === 'failed' ? 'Failed.' : task.status === 'awaiting-selection' ? task.message : `${task.status}.`;
       if (task.status === 'completed') setTaskReaction('success');
       else if (task.status === 'partial' || task.status === 'failed') setTaskReaction('problem');
-      setChatMessages((previous) => previous.map((item) => item.text === 'Resuming task…' ? { ...item, text: `${state} ${task.message}`, ...(task.choices?.length ? { taskId: task.id, choices: task.choices } : {}) } : item));
+      const reply = `${state} ${task.message}${taskTraceSummary(task)}`;
+      setChatMessages((previous) => previous.map((item) => item.text === 'Resuming task…' ? { ...item, text: reply, ...(task.choices?.length ? { taskId: task.id, choices: task.choices } : {}) } : item));
       if (!settings?.quietMode) speechRef.current?.speak(`${state} ${task.message}`, 0);
     } catch (error) {
       setPendingTaskId(null);
@@ -708,6 +720,7 @@ export default function App() {
     issueAnimation('stop');
     say('Hii Buddy...');
     setChatOpen(true);
+    window.ylw.window.focus();
   };
   const openOptionsFromPalm = () => {
     setPalmMenuOpen(false);
@@ -719,6 +732,19 @@ export default function App() {
     setSettingsOpen(true);
   };
   const updatePalmPositions = useCallback((next: PalmScreenPositions) => {
+    const dx = next.right.x - next.left.x;
+    const dy = next.right.y - next.left.y;
+    // Observer's hands can project to nearly the same point in some poses.
+    // Keep both palm actions reachable by mouse and keyboard in that case.
+    if (Math.abs(dx) < 112 && Math.abs(dy) < 48) {
+      const midpoint = (next.left.x + next.right.x) / 2;
+      const direction = dx < 0 ? -1 : 1;
+      const width = window.innerWidth;
+      next = {
+        left: { ...next.left, x: Math.max(56, Math.min(width - 56, midpoint - direction * 65)) },
+        right: { ...next.right, x: Math.max(68, Math.min(width - 68, midpoint + direction * 65)) },
+      };
+    }
     const previous = lastPalmPositions.current;
     if (previous
       && Math.abs(previous.left.x - next.left.x) < 1
@@ -862,7 +888,15 @@ export default function App() {
           <label><input type="checkbox" checked={settings.focusModeEnabled} onChange={(event) => updateSettings({ focusModeEnabled: event.target.checked })} /> Focus mode (suppress companion comments)</label>
           <label>Interaction frequency <select value={settings.interactionFrequency} onChange={(event) => updateSettings({ interactionFrequency: event.target.value as YlwSettings['interactionFrequency'] })}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></label>
           <label><input type="checkbox" checked={settings.applicationControlEnabled} onChange={(event) => updateSettings({ applicationControlEnabled: event.target.checked })} /> Application & system control</label>
+          <label>Execution mode
+            <select aria-label="Execution mode in settings" value={settings.executionMode} onChange={(event) => updateSettings({ executionMode: event.target.value as YlwSettings['executionMode'] })}>
+              <option value="cursor">Cursor Mode — Human-like interaction</option>
+              <option value="automation">Automation Mode — Direct and efficient execution</option>
+            </select>
+          </label>
+          {chatBusy && <p className="execution-mode-note">The current task is finishing in its selected mode. Change modes after it ends.</p>}
           <label><input type="checkbox" checked={settings.screenCaptureEnabled} onChange={(event) => updateSettings({ screenCaptureEnabled: event.target.checked })} /> One-shot screen capture and local English OCR</label>
+          <label className="follow-range">Visual task action budget <input type="range" min="4" max="24" step="1" value={settings.visualTaskActionBudget} onChange={(event) => updateSettings({ visualTaskActionBudget: Number(event.target.value) })} /><span>{settings.visualTaskActionBudget}</span></label>
           <label><input type="checkbox" checked={settings.microphoneAccessEnabled} onChange={(event) => updateSettings({ microphoneAccessEnabled: event.target.checked })} /> Microphone access for local push-to-talk</label>
           <label><input type="checkbox" checked={settings.localActivityHistoryEnabled} onChange={(event) => updateSettings({ localActivityHistoryEnabled: event.target.checked })} /> Keep redacted local activity history</label>
           <label><input type="checkbox" checked={settings.autonomousBehaviourEnabled} onChange={(event) => updateSettings({ autonomousBehaviourEnabled: event.target.checked })} /> Autonomous companion behaviour</label>
@@ -897,16 +931,28 @@ export default function App() {
       )}
       {chatOpen && (
         <section className="chat-composer" ref={chatComposerRef} onPointerDown={stopPanelPointer} onPointerMove={stopPanelPointer} onPointerUp={stopPanelPointer} aria-label="Tell YLW what you need">
-          {chatMessages.slice(-3).map((item) => item.text && <div className={`chat-message chat-message-${item.role}`} key={item.id}>
-            {item.text}
-            {item.choices?.map((choice, index) => <button className="chat-task-choice" key={choice.id} onClick={() => item.taskId && void resumePendingTask(item.taskId, choice.id)}>{index + 1}. {choice.label}{choice.description ? ` — ${choice.description}` : ''}</button>)}
-          </div>)}
-          <div className="chat-input-row"><input
+          <div className="execution-mode-row">
+            <label htmlFor="chat-execution-mode">Execution mode</label>
+            <select id="chat-execution-mode" aria-label="Execution mode in chat" value={settings?.executionMode ?? 'cursor'} disabled={!settings} onChange={(event) => updateSettings({ executionMode: event.target.value as YlwSettings['executionMode'] })}>
+              <option value="cursor">Cursor Mode — Human-like interaction</option>
+              <option value="automation">Automation Mode — Direct and efficient execution</option>
+            </select>
+            <span>Active: {(settings?.executionMode ?? 'cursor') === 'cursor' ? 'Cursor Mode' : 'Automation Mode'}</span>
+          </div>
+          {chatBusy && <p className="execution-mode-note">The current task is finishing in its selected mode. Change modes after it ends.</p>}
+          <div className="chat-message-list" aria-label="Recent conversation">
+            {chatMessages.slice(-3).map((item) => item.text && <div className={`chat-message chat-message-${item.role}`} key={item.id} role="text" aria-label={item.text}>
+              {item.text}
+              {item.choices?.map((choice, index) => <button className="chat-task-choice" key={`${choice.description ?? choice.label}:${choice.id}`} onClick={() => item.taskId && void resumePendingTask(item.taskId, choice.id)}>{index + 1}. {choice.label}{choice.description ? ` — ${choice.description}` : ''}</button>)}
+            </div>)}
+          </div>
+          <div className="chat-input-row" ref={chatInputRowRef}><input
               autoFocus
               value={chatText}
               onChange={(event) => setChatText(event.target.value)}
               onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendChat(); } }}
               onFocus={() => {
+                window.ylw.window.focus();
                 setIsTyping(true);
                 setRoutinePauseUntil(Date.now() + 120000);
                 issueAnimation('play', CHAT_ANIMATION, true);
@@ -933,6 +979,47 @@ function welcomeBackMessage(frequency: YlwSettings['humourFrequency']): string {
   const jokes = ['Welcome back! I kept your spot warm.', 'Welcome back! The desktop behaved while you were away.'];
   const chance = frequency === 'high' ? 0.6 : frequency === 'low' ? 0.12 : 0.32;
   return Math.random() < chance ? jokes[Math.floor(Math.random() * jokes.length)] : 'Welcome back! Ready when you are.';
+}
+
+function visualTaskMetricsSummary(task: YlwTask): string {
+  const trace = task.state?.visualDecisionTrace ?? [];
+  const metrics = task.state?.visualActionMetrics ?? [];
+  if (!trace.length && !metrics.length) return '';
+  const actions = trace.filter((entry) => entry.status === 'action').length;
+  const verified = metrics.filter((entry) => entry.verified).length;
+  const inference = trace.reduce((sum, entry) => sum + (entry.inferenceMs ?? 0), 0);
+  const captures = trace.reduce((sum, entry) => sum + (entry.captureMs ?? 0), 0);
+  const execution = metrics.reduce((sum, entry) => sum + (entry.executionMs ?? 0), 0);
+  const cacheHits = trace.filter((entry) => entry.cacheHit).length;
+  const observer = metrics.flatMap((entry) => entry.observerSyncMs ?? []);
+  const observerAverage = observer.length ? `${Math.round(observer.reduce((sum, value) => sum + value, 0) / observer.length)} ms` : 'not used';
+  const elapsed = task.state?.visualRun ? `${Math.round((Date.now() - task.state.visualRun.startedAt) / 1000)} s` : 'not recorded';
+  return ` Visual trace: ${trace.length} decisions; ${verified}/${actions} selected actions verified; local model ${Math.round(inference / 1000)} s total; fresh capture ${Math.round(captures / 1000)} s total; action handlers ${Math.round(execution / 1000)} s total; unchanged-state cache hits ${cacheHits}; Observer synchronization ${observerAverage}; task elapsed ${elapsed}.`;
+}
+
+function requestsScreenText(request: string): boolean {
+  return /\b(?:read|transcribe|extract|quote)\b.*\b(?:text|words?)\b.*\b(?:visible|shown|current|screen|display)\b/i.test(request);
+}
+
+function capturedScreenText(task: YlwTask): { text: string; confidence?: number } | undefined {
+  const visual = task.state?.lastObservation?.data?.visual;
+  if (!visual || typeof visual !== 'object' || Array.isArray(visual)) return undefined;
+  const data = visual as Record<string, unknown>;
+  if (typeof data.text !== 'string' || !data.text.trim()) return undefined;
+  return { text: data.text.trim().slice(0, 4_000), ...(typeof data.confidence === 'number' ? { confidence: data.confidence } : {}) };
+}
+
+function taskTraceSummary(task: YlwTask): string {
+  const entries = task.trace ?? [];
+  if (!entries.length) return '';
+  const order = ['planning', 'permission', 'observer', 'execution', 'verification', 'task'] as const;
+  const latest = new Map<NonNullable<YlwTask['trace']>[number]['stage'], NonNullable<YlwTask['trace']>[number]>();
+  for (const entry of entries) latest.set(entry.stage, entry);
+  const parts = order.flatMap((stage) => {
+    const entry = latest.get(stage);
+    return entry ? [`${stage} ${entry.status}${entry.toolId ? ` (${entry.toolId})` : ''}: ${entry.message.replace(/\s+/g, ' ').slice(0, 160)}`] : [];
+  });
+  return parts.length ? ` Execution trace: ${parts.join(' | ')}.` : '';
 }
 
 function readableAiError(error: unknown): string {

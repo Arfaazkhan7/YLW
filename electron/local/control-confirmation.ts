@@ -1,4 +1,4 @@
-﻿const CONTROL_ACTIONS = ['automation.click', 'automation.invoke', 'automation.select-tab', 'automation.set-value', 'automation.drag-drop', 'automation.key-chord'];
+﻿const CONTROL_ACTIONS = ['automation.click', 'automation.invoke', 'automation.focus-window', 'automation.select-tab', 'automation.set-value', 'automation.drag-drop', 'automation.key-chord'];
 
 export function isAccessibleControlAction(toolId: string): boolean {
   return CONTROL_ACTIONS.includes(toolId) || ['automation.scroll', 'automation.window-state', 'automation.move-pointer'].includes(toolId);
@@ -24,8 +24,9 @@ export function accessibleControlConfirmation(toolId: string, input: Record<stri
             : toolId === 'automation.scroll' ? 'Scroll'
               : toolId === 'automation.window-state' ? 'Change the window state of'
                 : toolId === 'automation.move-pointer' ? 'Point to'
+                  : toolId === 'automation.focus-window' ? 'Focus'
                   : 'Activate';
-  const targetDescription = targetName ? `control "${targetName}"` : 'the selected accessible control';
+  const targetDescription = toolId === 'automation.focus-window' && targetName ? `window "${targetName}"` : targetName ? `control "${targetName}"` : 'the selected accessible control';
   const windowDescription = windowName ? ` in "${windowName}"` : '';
   if (/(?:microsoft\s+)?pc\s*manager|pcmanager/i.test(applicationContext)) {
     const managerWindowDescription = windowName ? ` in "${windowName}"` : ' in PC Manager';

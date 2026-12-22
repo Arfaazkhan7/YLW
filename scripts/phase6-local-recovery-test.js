@@ -105,7 +105,10 @@ const { OutboundPrivacyGuard } = require('../dist-electron/ai/privacy-guard.js')
       ? { verified: true, message: 'Refreshed.' }
       : { verified: false, message: 'No side effect; control unavailable.' } }, () => ({ applicationControlEnabled: true, fileAccessEnabled: true, allowedDirectories: [root] }), () => {}, async () => ({ steps: [{ toolId: 'file.delete', input: { path: matchingFile } }] }));
     const unsafePlan = unsafeRecovery.plan(router.route('maximize the current window'), 'maximize the current window');
-    const unsafeFailed = await unsafeRecovery.execute(unsafePlan.id);
+    const unsafeApproval = await unsafeRecovery.execute(unsafePlan.id);
+    assert.equal(unsafeApproval.status, 'awaiting-confirmation');
+    unsafeRecovery.recordObserverContact(unsafePlan.id, unsafePlan.steps[0].id);
+    const unsafeFailed = await unsafeRecovery.execute(unsafePlan.id, unsafePlan.steps[0].id);
     assert.equal(unsafeFailed.status, 'failed');
     assert.equal(unsafeFailed.state.recoveryAttempts[0].status, 'rejected');
     assert.equal(fs.existsSync(matchingFile), true);
@@ -114,7 +117,10 @@ const { OutboundPrivacyGuard } = require('../dist-electron/ai/privacy-guard.js')
       ? { verified: true, message: 'Refreshed.' }
       : { verified: false, message: 'No side effect; control unavailable.' } }, () => ({ applicationControlEnabled: true }), () => {}, async () => ({ steps: [{ toolId: 'application.discover', input: {} }] }));
     const observationPlan = observationOnly.plan(router.route('maximize the current window'), 'maximize the current window');
-    const observationFailed = await observationOnly.execute(observationPlan.id);
+    const observationApproval = await observationOnly.execute(observationPlan.id);
+    assert.equal(observationApproval.status, 'awaiting-confirmation');
+    observationOnly.recordObserverContact(observationPlan.id, observationPlan.steps[0].id);
+    const observationFailed = await observationOnly.execute(observationPlan.id, observationPlan.steps[0].id);
     assert.equal(observationFailed.status, 'failed');
     assert.match(observationFailed.state.recoveryAttempts[0].message, /did not preserve/);
     console.log(JSON.stringify({ result: 'passed', originalFailureObserved: true, approvedRootSearchPerformed: true, candidatePresentedForSelection: true, selectedPathRequiresNewConfirmation: true, sameUrlBrowserFallbackPlannedLocally: true, categoryOnlyTaskSignal: true, originalWordingAndSentinelOmitted: true, nonTaskChatRoutePreserved: true, noApplicationWasOpened: true, cloudFallbackSummarySanitized: true, providerAbortBounded: true, ungroundedDestructivePlanRejected: true, observationOnlyPlanCannotClaimGoalSuccess: true }));

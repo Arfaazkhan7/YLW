@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 export type AvatarKind = 'observer' | 'vrm';
 export type AiProvider = 'vireonix';
 export type YlwPersonality = 'friendly' | 'playful' | 'focused';
+export type ExecutionMode = 'cursor' | 'automation';
 
 export interface AppSettings {
   schemaVersion: 10;
@@ -30,7 +31,9 @@ export interface AppSettings {
   focusModeEnabled: boolean;
   interactionFrequency: 'low' | 'normal' | 'high';
   applicationControlEnabled: boolean;
+  executionMode: ExecutionMode;
   screenCaptureEnabled: boolean;
+  visualTaskActionBudget: number;
   microphoneAccessEnabled: boolean;
   allowedDirectories: string[];
   localActivityHistoryEnabled: boolean;
@@ -77,7 +80,9 @@ const defaults: AppSettings = {
   focusModeEnabled: false,
   interactionFrequency: 'low',
   applicationControlEnabled: false,
+  executionMode: 'cursor',
   screenCaptureEnabled: false,
+  visualTaskActionBudget: 12,
   microphoneAccessEnabled: false,
   allowedDirectories: [],
   localActivityHistoryEnabled: true,
@@ -154,7 +159,9 @@ export class SettingsStore {
     next.focusModeEnabled = Boolean(next.focusModeEnabled);
     next.interactionFrequency = next.interactionFrequency === 'normal' || next.interactionFrequency === 'high' ? next.interactionFrequency : 'low';
     next.applicationControlEnabled = Boolean(next.applicationControlEnabled);
+    next.executionMode = next.executionMode === 'automation' ? 'automation' : 'cursor';
     next.screenCaptureEnabled = Boolean(next.screenCaptureEnabled);
+    next.visualTaskActionBudget = clamp(Math.round(Number(next.visualTaskActionBudget) || defaults.visualTaskActionBudget), 4, 24);
     next.microphoneAccessEnabled = Boolean(next.microphoneAccessEnabled);
     next.allowedDirectories = sanitiseDirectories(next.allowedDirectories);
     next.localActivityHistoryEnabled = Boolean(next.localActivityHistoryEnabled);
@@ -230,7 +237,9 @@ export class SettingsStore {
       focusModeEnabled: Boolean(value.focusModeEnabled),
       interactionFrequency: value.interactionFrequency === 'normal' || value.interactionFrequency === 'high' ? value.interactionFrequency : 'low',
       applicationControlEnabled: Boolean(value.applicationControlEnabled),
+      executionMode: value.executionMode === 'automation' ? 'automation' : 'cursor',
       screenCaptureEnabled: Boolean(value.screenCaptureEnabled),
+      visualTaskActionBudget: clamp(Math.round(Number(value.visualTaskActionBudget) || defaults.visualTaskActionBudget), 4, 24),
       microphoneAccessEnabled: Boolean(value.microphoneAccessEnabled),
       allowedDirectories: sanitiseDirectories(value.allowedDirectories),
       localActivityHistoryEnabled: value.localActivityHistoryEnabled !== false,
